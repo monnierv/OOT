@@ -87,7 +87,7 @@ struct AtomicLine
     from_manifold   :: Int32
     to_manifold     :: Int32
     freq            :: Float64   # ANGULAR transition frequency om = 2pic/lambda, rad/s (recorded)
-    decay_rate      :: Float64   # Einstein A / linewidth, rad/s (recorded)
+    decay_rate      :: Float64   # Partial Einstein A, s⁻¹ (recorded)
     branching_ratio :: Float64   # recorded
 end
 
@@ -215,6 +215,12 @@ the `to` manifold that satisfy the electric-dipole *structure*:
 |delta-F| <= 1 (excluding F=0 -> F=0) and delta-mF in {-1, 0, +1}. The resulting
 `q = delta-mF` labels the polarization. No strengths/CG -- structure only.
 """
+# Parity from the listed configurations, including the odd 6s6p and Rb P levels.
+function e1_allowed(lower, upper)
+    return isodd(lower.l - upper.l) && abs(lower.two_j - upper.two_j) <= 2 &&
+           lower.two_j + upper.two_j >= 2
+end
+
 function build_transitions(states::Vector{AtomicState}, lines::Vector{AtomicLine})
     # group substate indices by manifold once
     by_manifold = Dict{Int32, Vector{AtomicState}}()
@@ -228,6 +234,7 @@ function build_transitions(states::Vector{AtomicState}, lines::Vector{AtomicLine
         froms = get(by_manifold, line.from_manifold, AtomicState[])
         tos   = get(by_manifold, line.to_manifold,   AtomicState[])
         for sf in froms, st in tos
+            e1_allowed(sf, st) || continue
             # delta-F selection: |dF| <= 1, not 0->0
             dtwo_f = Int(st.two_f) - Int(sf.two_f)
             abs(dtwo_f) <= 2 || continue
@@ -333,36 +340,56 @@ const _YB171_MANIFOLDS = AtomicManifold[
     #               id  label          2S  L  2J   gJ        A_hfs (Hz)     B_hfs (Hz)
     AtomicManifold(Int32(1), "(6s6s)1S0", 0, 0, 0,  0.0,        0.0,          0.0),
     AtomicManifold(Int32(2), "(6s6p)3P0", 2, 1, 0,  0.0,        0.0,          0.0),
-    AtomicManifold(Int32(3), "(6s6p)3P1", 2, 1, 2,  1.492820,   3957.85e6,    0.0),
-    AtomicManifold(Int32(4), "(6s6p)3P2", 2, 1, 4,  1.501,      2681.40e6,    0.0),
-    AtomicManifold(Int32(5), "(6s6p)1P1", 0, 1, 2,  1.0,        0.0,          0.0),
-    AtomicManifold(Int32(6), "(6s5d)3D1", 2, 2, 2,  0.499,     -2038.30e6,    0.0),
+    AtomicManifold(Int32(3), "(6s6p)3P1", 2, 1, 2,  1.492820,   3957.833e6,    0.0),
+    AtomicManifold(Int32(4), "(6s6p)3P2", 2, 1, 4,  1.501,      2682.86e6,    0.0),
+    AtomicManifold(Int32(5), "(6s6p)1P1", 0, 1, 2,  1.0,       -214.6313e6,   0.0),
+    AtomicManifold(Int32(6), "(6s5d)3D1", 2, 2, 2,  0.499,     -2038.27e6,    0.0),
     AtomicManifold(Int32(7), "(6s5d)3D2", 2, 2, 4,  1.16,       1315.00e6,    0.0),
     AtomicManifold(Int32(8), "(6s5d)3D3", 2, 2, 6,  1.34,       1626.97e6,    0.0),
-    AtomicManifold(Int32(9), "(6s7s)3S1", 2, 0, 2,  2.01,       6838.41e6,    0.0),
+    AtomicManifold(Int32(9), "(6s7s)3S1", 2, 0, 2,  2.01,       6838.69e6,    0.0),
 ]
 
-const _YB171_LINES = AtomicLine[
-    # freq is ANGULAR om=2pic/lambda (rad/s), taken straight from json `transition_freq`.
-    #            id  from to   freq om (rad/s)          decay (rad/s)   branching
-    AtomicLine(Int32(1), Int32(1), Int32(3), 3.389067216646614e15, 1.1498229e6,   1.000),  # 1S0 -> 3P1  (556 nm)
-    AtomicLine(Int32(2), Int32(1), Int32(5), 4.721979565322530e15, 1.830103384e8, 1.000),  # 1S0 -> 1P1  (399 nm)
-    AtomicLine(Int32(3), Int32(2), Int32(6), 1.356354014561504e15, 1.9352211e6,   0.639),  # 3P0 -> 3D1  (1389 nm)
-    AtomicLine(Int32(4), Int32(3), Int32(6), 1.223826318027308e15, 1.0681415e6,   0.352),  # 3P1 -> 3D1
-    AtomicLine(Int32(5), Int32(3), Int32(7), 1.273337347008985e15, 1.7592919e6,   0.879),  # 3P1 -> 3D2
-    AtomicLine(Int32(6), Int32(4), Int32(8), 1.047407091237802e15, 1.8535397e6,   1.000),  # 3P2 -> 3D3
-    AtomicLine(Int32(7), Int32(3), Int32(9), 2.769473567311687e15, 2.4843715e7,   0.395),  # 3P1 -> 3S1
-    AtomicLine(Int32(8), Int32(4), Int32(9), 2.445790614088833e15, 2.8519378e7,   0.453),  # 3P2 -> 3S1
-    AtomicLine(Int32(9), Int32(2), Int32(9), 2pi * 461.867846e12,  2pi * 1.516e6, 0.151),  # 3P0 -> 3S1  (649 nm)
-    # Weak 3D_J -> 3P2 decay channels (from yb171_data.json (6s6p)3P2 block). REQUIRED for the
-    # 3D branching to sum to 1: 3D1 -> 3P0/3P1/3P2 = 0.639/0.352/0.009, 3D2 -> 3P1/3P2 = 0.879/0.121.
-    # Without these, spontaneous emission out of 3D1/3D2 loses its 3P2 branch (and total rate).
-    AtomicLine(Int32(10), Int32(4), Int32(6), 9.001432140080062e14, 3.1415926535897932e4, 0.009),  # 3P2 -> 3D1  (2093 nm)
-    AtomicLine(Int32(11), Int32(4), Int32(7), 9.496542555560539e14, 2.4504422698000388e5, 0.121),  # 3P2 -> 3D2  (1984 nm)
-    # Nominally forbidden clock transitions
-    AtomicLine(Int32(12), Int32(1), Int32(2), 3.256548785240066e15, 4.481e-2, 1.000),      # 1S0 -> 3P0 (578.4 nm)
-    AtomicLine(Int32(13), Int32(1), Int32(4), 3.712761400000000e15, 1.120e-1, 1.000),      # 1S0 -> 3P2 (507.35 nm)
-]
+# Fine-structure centers of gravity relative to ¹S₀, in Hz. Use a single
+# center per manifold so frequency differences close around all line cycles.
+# ³P₀: BIPM; ³P₁: arXiv:2303.08421;
+# ¹P₁: doi:10.1103/PhysRevA.72.032506, table I;
+# ³D₁: doi:10.1103/PhysRevA.109.039902, corrected F′=3/2 line;
+# ³S₁: 649 nm optical-clock-referenced spectroscopy (S2211379723002322).
+# ³P₂, ³D₂ and ³D₃ use legacy anchors pending calibrated replacement.
+const _YB171_P0 = 518295836590863.632
+const _YB171_P1 = 539390405761e3 - 3957.833e6 / 2
+const _YB171_P2 = 3.7127614e15 / (2π)
+const _YB171_S1 = _YB171_P0 + 461871596.07e6 - 6838.69e6 / 2
+const _YB171_CENTERS_HZ = (
+    0.0, _YB171_P0, _YB171_P1, _YB171_P2, (751525987.761 + 939.523)*1e6,
+    _YB171_P0 + 215869125.43e6 + 2038.27e6 / 2,
+    _YB171_P1 + 202657933e6, _YB171_P2 + 166700016e6, _YB171_S1,
+)
+
+# (lower manifold, upper manifold, partial Einstein A in s⁻¹)
+const _YB171_CHANNELS = (
+    (1, 3, 1.1498229e6),  # 1S0 -> 3P1  (556 nm)
+    (1, 5, 1.830103384e8),  # 1S0 -> 1P1  (399 nm)
+    (2, 6, 1.9352211e6),  # 3P0 -> 3D1  (1389 nm)
+    (3, 6, 1.0681415e6),  # 3P1 -> 3D1
+    (3, 7, 1.7592919e6),  # 3P1 -> 3D2
+    (4, 8, 1.8535397e6),  # 3P2 -> 3D3
+    (3, 9, 2.4843715e7),  # 3P1 -> 3S1
+    (4, 9, 2.8519378e7),  # 3P2 -> 3S1
+    (2, 9, 2pi * 1.516e6),  # 3P0 -> 3S1  (649 nm)
+    (4, 6, 3.1415926535897932e4),  # 3P2 -> 3D1  (2093 nm)
+    (4, 7, 2.4504422698000388e5),  # 3P2 -> 3D2  (1984 nm)
+    (1, 2, 4.481e-2),  # 1S0 -> 3P0 (578.4 nm)
+    (1, 4, 1.120e-1),  # 1S0 -> 3P2 (507.35 nm)
+)
+
+# Branches are conditional on the recorded channels. The weak 578 and 507 nm
+# entries are retained as spectroscopy metadata and excluded from ordinary E1.
+const _YB171_LINES = map(enumerate(_YB171_CHANNELS) |> collect) do (id, (lower, upper, rate))
+    total = sum(channel[3] for channel in _YB171_CHANNELS if channel[2] == upper)
+    omega = 2π * (_YB171_CENTERS_HZ[upper] - _YB171_CENTERS_HZ[lower])
+    AtomicLine(id, lower, upper, omega, rate, rate / total)
+end
 
 # Isotope mass: 170.9363302 u (AME2020, Yb-171), u = 1.66053906892e-27 kg (CODATA 2018).
 const YB171 = build_atom("Yb-171", 1, _YB171_MANIFOLDS, _YB171_LINES; mass_kg = 2.838465e-25)

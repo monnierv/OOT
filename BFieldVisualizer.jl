@@ -1,135 +1,53 @@
-using QuantumToolbox
-using Random
+if !isdefined(@__MODULE__, :Atom)
+    include(joinpath(@__DIR__, "Atom.jl"))
+end
+if !isdefined(@__MODULE__, :Polarizability)
+    include(joinpath(@__DIR__, "Polarizability.jl"))
+end
+
 using CairoMakie
-using Statistics
 using LinearAlgebra
+using .Atom
+using .Polarizability
+using .OpticalPhysics
+using .OpticalPhysics: ILLUSTRATIVE_VECTOR_POLARIZABILITY
 
-using ..Atom
-using ..Polarizability
-
-
-# ============================================================
-# 1. Physical and laser parameters
-# ============================================================
-
-const μB = 9.2740100783e-24
-const h  = 6.62607015e-34
-
-# Illustrative parameters
-const αv = 5.0e-36
-const gF = 1.0
-const F  = 0.5
-
-const P  = 10.0e-3
-const σ  = 0.001
-const I0 = P / (π * σ^2)
-
-const c  = 299792458.0
-const ε0 = 8.8541878128e-12
-
-# Optical parameters
-const λ = 399e-9                 # Example wavelength (m)
+const αv = ILLUSTRATIVE_VECTOR_POLARIZABILITY
+const field_state = first(YB171.states) # ¹S₀, F=1/2
+const gF = hyperfine_lande(YB171, field_state)
+const F = f_value(field_state)
+const P = 10e-3  # power per beam (W)
+const waist = 1e-3  # 1/e² intensity radius (m)
+const λ = 399e-9
+const θb = 0.01  # half-angle between the wavevectors
 const k = 2π / λ
 
-# Full beam crossing angle
- const θb = 0.01#pi/4#pi/2#deg2rad(-)
-
-# Angle appearing in the polarization projection factor
-const θ = 0
-
-
-# ============================================================
-# 2. Define the six axial laser beams
-# ============================================================
-
-struct Laser
-    direction::Vector{Float64}
-    helicity::Float64
-    intensity::Float64
+# Each pair is mutually coherent. Distinct pairs are independently summed
+# (e.g. laser offsets fast compared to the atomic response).
+const lasers = map(1:3) do axis
+    grating = [Float64(i == axis) for i in 1:3]
+    bisector = [Float64(i == mod1(axis + 1, 3)) for i in 1:3]
+    first = cos(θb) .* bisector + sin(θb) .* grating
+    second = cos(θb) .* bisector - sin(θb) .* grating
+    s = cross(bisector, grating)
+    return (GaussianBeam(P, waist, λ, zeros(3), first, s),
+            GaussianBeam(P, waist, λ, zeros(3), second, cross(s, second)))
 end
 
-# Convention:
-# helicity = +1: i(ε* × ε) points along propagation
-# helicity = -1: i(ε* × ε) points opposite propagation
-
-laser1 = Laser([ 1.0,  0.0,  0.0],  1.0, I0)
-laser2 = Laser([-1.0,  0.0,  0.0], -1.0, I0)
-
-laser3 = Laser([ 0.0,  1.0,  0.0],  1.0, I0)
-laser4 = Laser([ 0.0, -1.0,  0.0], -1.0, I0)
-
-laser5 = Laser([ 0.0,  0.0,  1.0],  -1.0, I0)
-laser6 = Laser([ 0.0,  0.0, -1.0],  1.0, I0)
-
-lasers = [laser1, laser2, laser3, laser4, laser5, laser6]
-
-
-# ============================================================
-# 3. Calculate local laser intensity
-# ============================================================
-
-function laser_intensity(pos, laser)
-
-    k = laser.direction / norm(laser.direction)
-
-    # Distance perpendicular to propagation direction
-    d = norm(pos - dot(pos, k) * k)
-
-    return laser.intensity * exp(-d^2 / (2 * σ^2))
-
+function total_B_fict(pos, pairs)
+    total = zeros(3)
+    for pair in pairs
+        # Plane-wave phases across the waist region. Gaussian intensity
+        # includes diffraction, while wavefront curvature and Gouy phase are omitted.
+        fields = map(pair) do beam
+            intensity, _ = gaussian_intensity_gradient(beam, pos)
+            sqrt(intensity) .* beam.polarization .* cis(k * dot(beam.direction, pos))
+        end
+        optical = coherent_observables(fields)
+        total .+= fictitious_field(αv, 1.0, F, gF, optical.spin_intensity)
+    end
+    return total
 end
-
-
-# ============================================================
-# 4. Calculate fictitious magnetic field
-#    Interference-generated sine grating
-# ============================================================
-
-function B_fict(pos, laser1, laser2, axis)
-
-    coordinate = pos[axis]
-
-    I1 = laser_intensity(pos, laser1)
-    I2 = laser_intensity(pos, laser2)
-
-    amplitude = (αv / (gF * μB)) *
-                (sqrt(I1 * I2) / (c * ε0)) *
-                cos(θ / 2)
-
-    q = 2k * sin(θb)
-
-    B_component = amplitude * sin(q * coordinate)
-
-    B = zeros(3)
-    B[axis] = B_component
-
-    return B
-end
-
-
-# ============================================================
-# 5. Calculate total fictitious magnetic field
-# ============================================================
-
-function total_B_fict(pos, lasers)
-
-    B_total = zeros(3)
-
-    # x-directed grating: beams 1 and 2
-    B_x = B_fict(pos, lasers[1], lasers[2], 1)
-    B_total .+= B_x
-
-    # y-directed grating: beams 3 and 4
-    B_y = B_fict(pos, lasers[3], lasers[4], 2)
-    B_total .+= B_y
-
-    # z-directed grating: beams 5 and 6
-    B_z = B_fict(pos, lasers[5], lasers[6], 3)
-    B_total .+= B_z
-
-    return B_total
-end
-
 
 # ============================================================
 # 6. Plot fictitious magnetic field as vector arrows
@@ -144,9 +62,9 @@ function plot_fictitious_field()
     # Spatial grids
     # --------------------------------------------------------
 
-    x_range = range(-2σ, 2σ, length = 21)
-    y_range = range(-2σ, 2σ, length = 21)
-    z_range = range(-2σ, 2σ, length = 21)
+    x_range = range(-2π / abs(grating_wavevector(λ, θb)), 2π / abs(grating_wavevector(λ, θb)); length=21)
+    y_range = range(-2π / abs(grating_wavevector(λ, θb)), 2π / abs(grating_wavevector(λ, θb)); length=21)
+    z_range = range(-2π / abs(grating_wavevector(λ, θb)), 2π / abs(grating_wavevector(λ, θb)); length=21)
 
     # --------------------------------------------------------
     # Store coordinates, vector components and magnitudes
@@ -290,7 +208,7 @@ function plot_fictitious_field()
 
     u_xy, v_xy = scaled_arrows(Bx_xy, By_xy)
 
-    ar1 = arrows!(ax1,
+    ar1 = arrows2d!(ax1,
         xs_xy,
         ys_xy,
         u_xy,
@@ -298,7 +216,7 @@ function plot_fictitious_field()
         color = mag_xy,
         colormap = :plasma,
         colorrange = (0, max_B),
-        arrowsize = 12
+        tipwidth = 7, tiplength = 10, lengthscale = 1
     )
 
 
@@ -316,7 +234,7 @@ function plot_fictitious_field()
 
     u_yz, v_yz = scaled_arrows(By_yz, Bz_yz)
 
-    arrows!(ax2,
+    arrows2d!(ax2,
         ys_yz,
         zs_yz,
         u_yz,
@@ -324,7 +242,7 @@ function plot_fictitious_field()
         color = mag_yz,
         colormap = :plasma,
         colorrange = (0, max_B),
-        arrowsize = 12
+        tipwidth = 7, tiplength = 10, lengthscale = 1
     )
 
 
@@ -342,7 +260,7 @@ function plot_fictitious_field()
 
     u_zx, v_zx = scaled_arrows(Bz_zx, Bx_zx)
 
-    arrows!(ax3,
+    arrows2d!(ax3,
         zs_zx,
         xs_zx,
         u_zx,
@@ -350,7 +268,7 @@ function plot_fictitious_field()
         color = mag_zx,
         colormap = :plasma,
         colorrange = (0, max_B),
-        arrowsize = 12
+        tipwidth = 7, tiplength = 10, lengthscale = 1
     )
 
 
@@ -370,7 +288,6 @@ function plot_fictitious_field()
 
     display(fig)
 
-    save("fictitious_magnetic_field_slices.png", fig)
 
     return fig
 
@@ -383,34 +300,15 @@ end
 
 function plot_fictitious_field_axes()
 
-    positions_mm = range(-5.0, 5.0, length=500)
-    positions_m = positions_mm .* 1e-3
-
-    Bx_G = zeros(length(positions_m))
-    By_G = zeros(length(positions_m))
-    Bz_G = zeros(length(positions_m))
-
-    # Calculate the fictitious-field components along each axis
-    for (i, coordinate) in enumerate(positions_m)
-
-        pos_x = [coordinate, 0.0, 0.0]
-        Bx_G[i] = total_B_fict(pos_x, lasers)[1] * 1e4
-
-        pos_y = [0.0, coordinate, 0.0]
-        By_G[i] = total_B_fict(pos_y, lasers)[2] * 1e4
-
-        pos_z = [0.0, 0.0, coordinate]
-        Bz_G[i] = total_B_fict(pos_z, lasers)[3] * 1e4
-
-    end
-
-    # Calculate derivatives.
-    # Positions are converted from mm to cm, so the result is G/cm.
-    positions_cm = positions_mm ./ 10
-
-    dBx_dx = diff(Bx_G) ./ diff(positions_cm)
-    dBy_dy = diff(By_G) ./ diff(positions_cm)
-    dBz_dz = diff(Bz_G) ./ diff(positions_cm)
+    # Resolve the grating instead of undersampling it over a millimetre-scale window.
+    periods = 2π / abs(grating_wavevector(λ, θb))
+    positions_m = range(-3periods, 3periods; length=601)
+    positions_mm = 1e3 .* positions_m
+    fields = [[total_B_fict([i == axis ? x : 0.0 for i in 1:3], lasers)[axis]
+               for x in positions_m] for axis in 1:3]
+    Bx_G, By_G, Bz_G = tesla_to_gauss.(fields)
+    dBx_dx, dBy_dy, dBz_dz = [gradient_to_gauss_per_cm(diff(field) ./ diff(positions_m))
+                              for field in fields]
 
     # Midpoints for plotting the numerical derivatives
     gradient_positions_mm = (positions_mm[1:end-1] .+
@@ -450,30 +348,10 @@ function plot_fictitious_field_axes()
     end
 
     display(fig)
-
+    return fig
 end
 
-plot_fictitious_field_axes()
-
-# Generate plots
-plot_fictitious_field_axes()
-
-
-# ============================================================
-# 8. Generate all plots
-# ============================================================
-
-fig1 = plot_fictitious_field()
-
-fig2 = plot_fictitious_field_axes()
-
-
-# ============================================================
-# 9. Completion message
-# ============================================================
-
-println("All magnetic field plots have been generated successfully.")
-
-println("Saved files:")
-println("1. fictitious_magnetic_field_slices.png")
-println("2. quadrupole_magnetic_field.png")
+if abspath(PROGRAM_FILE) == (@__FILE__)
+    save(joinpath(@__DIR__, "fictitious_magnetic_field_slices.png"), plot_fictitious_field())
+    save(joinpath(@__DIR__, "fictitious_field_axis_gradients.png"), plot_fictitious_field_axes())
+end

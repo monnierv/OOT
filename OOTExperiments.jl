@@ -1,4 +1,6 @@
-include(joinpath(@__DIR__, "OOT.jl"))
+if !isdefined(@__MODULE__, :OOT)
+    include(joinpath(@__DIR__, "OOT.jl"))
+end
 
 using .OOT
 using Random
@@ -7,10 +9,14 @@ using Test
 
 # Edit these settings or add another entry to compare configurations.
 function oot_configurations()
-    common = (atom_count=20, total_steps=100_000, record_interval=25)
+    # Keep the timing and observation region from the molasses check.
+    common = (atom_count=20, total_steps=1_000_000, record_interval=100,
+              escape_distance=1.0, auxiliary_peak_scattering=0.0,
+              transverse_fictitious_intensity=0.5,
+              ground_referenced_field=true, vector_polarizability=1.649e-36)
     return (
         baseline=initialize_oot(; common...),
-        wider_angle=initialize_oot(; common..., crossing_half_angle=0.01), # rad
+        wider_angle=initialize_oot(; common..., crossing_half_angle=0.01),
     )
 end
 
@@ -43,6 +49,16 @@ function run_oot_experiments(; seed=42, show_plots=false)
             test_oot_result(result)
         end
         println(name, " retained ", round(100 * result.retained_fraction; digits=1), "%")
+        for (label, cloud) in (("Initial", result.initial), ("Final", result.final))
+            tx, ty, tz = 1e6 .* cloud.temperature_xyz
+            @printf "  %s temperatures (x, y, z): (%.3f, %.3f, %.3f) μK\n" label tx ty tz
+            @printf "  %s 3D average: %.3f μK (RMS speed %.4f m/s)\n" label (1e6 * cloud.kinetic_temperature) cloud.rms_speed
+        end
+        if any(result.escaped)
+            println("  Final temperatures include escaped atoms at their escape times.")
+        end
+        coefficients = local_force_coefficients(config)
+        @printf "  F(0,0) = %.4e N, κ = %.4e N/m, β = %.4e kg/s\n" coefficients.force coefficients.kappa coefficients.beta
         if show_plots
             foreach(display, values(plot_results(result)))
         end
