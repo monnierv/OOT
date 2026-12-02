@@ -9,15 +9,9 @@ using Test
 
 # Edit these settings or add another entry to compare configurations.
 function oot_configurations()
-    # Keep the timing and observation region from the molasses check.
-    common = (atom_count=20, total_steps=1_000_000, record_interval=100,
-              escape_distance=1.0, auxiliary_peak_scattering=0.0,
-              transverse_fictitious_intensity=0.5,
-              ground_referenced_field=true, vector_polarizability=1.649e-36)
-    return (
-        baseline=initialize_oot(; common...),
-        wider_angle=initialize_oot(; common..., crossing_half_angle=0.01),
-    )
+    common = (atom_count=20, total_steps=1_000_000, record_interval=100, escape_distance=1.0)
+    return (molasses=initialize_oot(; common...),
+            no_light=initialize_oot(; common..., beam_intensity=0))
 end
 
 function test_oot_result(result)
@@ -58,7 +52,7 @@ function run_oot_experiments(; seed=42, show_plots=false)
             println("  Final temperatures include escaped atoms at their escape times.")
         end
         coefficients = local_force_coefficients(config)
-        @printf "  F(0,0) = %.4e N, κ = %.4e N/m, β = %.4e kg/s\n" coefficients.force coefficients.kappa coefficients.beta
+        @printf "  Damping β (x, y, z): (%.4e, %.4e, %.4e) kg/s\n" coefficients.beta...
         if show_plots
             foreach(display, values(plot_results(result)))
         end
