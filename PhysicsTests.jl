@@ -13,11 +13,7 @@ using .OpticalPhysics
           Set((axis, sign) for axis in 1:3 for sign in (-1, 1))
     @test length(initialize_oot(lasers=config.molasses_lasers[1:2]).molasses_lasers) == 2
     @test_throws ArgumentError initialize_oot(lasers=config.molasses_lasers[1:3])
-    for state in 3:6
-        @test sum(OOT.line_strength(g, state) for g in 1:2) ≈ 1
-    end
-    @test [OOT.polarization_weight(config.molasses_lasers[3], q) for q in -1:1] ==
-          [0.25, 0.5, 0.25]
+    @test all(laser -> laser.intensity == OOT.cooling_saturation_intensity, config.molasses_lasers)
     response = local_force_coefficients(config)
     @test norm(response.force) < 1e-35
     @test all(>(0), response.beta)
@@ -43,9 +39,52 @@ end
     @test first(only(r.momenta)) ≈ falling.mass * falling.gravity * r.duration
     @test only(r.positions)[2:3] == (0.0, 0.0)
 
-    recoil = initialize_oot(beam_intensity=0, time_step=1e-3)
-    _, momentum, state = OOT.step((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), 3, recoil, Xoshiro(8))
-    @test state <= 2
-    @test all(!iszero, momentum)
-    @test norm(momentum) ≈ HPLANCK / OOT.molasses_wavelength
+    recoil = initialize_oot(time_step=1e-3)
+    _, momentum, state = OOT.step((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), 0, recoil, Xoshiro(8))
+    @test iszero(state)
+    @test norm(momentum) > 0
+end
+
+@testset "Mirrored optical trap" begin
+    config = initialize_oot(optical_trap=true)
+    @test length(config.trap.pairs) == 6
+    center = local_force_coefficients(config)
+    @test norm(center.force) < 1e-35
+    @test all(>(0), center.beta)
+    @test isposdef(Symmetric(-(center.position_jacobian + center.position_jacobian') / 2))
+
+    field_off = initialize_oot(optical_trap=true, auxiliary_pairs=())
+    @test iszero(local_force_coefficients(field_off).position_jacobian)
+    dark = initialize_oot(optical_trap=true, beam_intensity=0.0, atom_count=2, total_steps=10)
+    result = simulate(dark; rng=Xoshiro(42))
+    @test result.final.kinetic_temperature == result.initial.kinetic_temperature
+end
+
+@testset "Optional conservative Stark force" begin
+    off = initialize_oot(optical_trap=true, beam_intensity=0.0)
+    ground = initialize_oot(optical_trap=true, beam_intensity=0.0, conservative_force=:ground)
+    e = OOTPhysics.Manifold(alpha_v=2e-36, gF=0.995, F=1.5, mF=1.5, axis=(0,1,0))
+    excited = initialize_oot(optical_trap=true, beam_intensity=0.0, conservative_force=:excited,
+                             excited_manifold=e)
+    origin = (0.0, 0.0, 0.0)
+    @test !OOT.has_conservative_force(off.trap)
+    @test local_force_coefficients(ground).force == origin
+    potential(y) = OOTPhysics.evaluate(excited.trap.pairs, OOTPhysics.DEFAULT_GROUND,
+                                        e, 0.0, y, 0.0).excited.energy
+    dy = 1e-9
+    force_y = -(potential(dy) - potential(-dy)) / (2dy)
+    @test local_force_coefficients(excited).force[2] ≈ force_y rtol=1e-6
+    _, momentum, _ = OOT.step(origin, origin, 0, excited, Xoshiro(123))
+    @test momentum[2] ≈ force_y * excited.time_step rtol=1e-6
+end
+
+@testset "Cross-saturation of cooling beams" begin
+    rest = (0.0, 0.0, 0.0)
+    config = initialize_oot(detuning=0.0)
+    rates = OOT.trap_scattering_rates(config.molasses_lasers, rest, rest, config.trap)
+    @test all(rate -> rate ≈ OOT.decay_rate / 14, rates)
+    laser = first(config.molasses_lasers)
+    single = only(OOT.trap_scattering_rates((laser,), rest, rest, config.trap))
+    @test single ≈ OOT.decay_rate / 4
+    @test sum(rates) < OOT.decay_rate / 2
 end
