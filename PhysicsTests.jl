@@ -13,7 +13,9 @@ using .OpticalPhysics
           Set((axis, sign) for axis in 1:3 for sign in (-1, 1))
     @test length(initialize_oot(lasers=config.molasses_lasers[1:2]).molasses_lasers) == 2
     @test_throws ArgumentError initialize_oot(lasers=config.molasses_lasers[1:3])
-    @test all(laser -> laser.intensity == OOT.cooling_saturation_intensity, config.molasses_lasers)
+    @test all(laser -> laser.waist == 5e-3, config.molasses_lasers)
+    @test OOT.beam_envelope(first(config.molasses_lasers),(0.,5e-3,0.)) ≈ exp(-2)
+    @test all(laser -> laser.intensity == 0.75*OOT.cooling_saturation_intensity, config.molasses_lasers)
     response = local_force_coefficients(config)
     @test norm(response.force) < 1e-35
     @test all(>(0), response.beta)
@@ -80,7 +82,7 @@ end
 
 @testset "Cross-saturation of cooling beams" begin
     rest = (0.0, 0.0, 0.0)
-    config = initialize_oot(detuning=0.0)
+    config = initialize_oot(detuning=0.0, beam_intensity=OOT.cooling_saturation_intensity)
     rates = OOT.trap_scattering_rates(config.molasses_lasers, rest, rest, config.trap)
     @test all(rate -> rate ≈ OOT.decay_rate / 14, rates)
     laser = first(config.molasses_lasers)
@@ -106,4 +108,155 @@ end
     expected = OOT.trap_scattering_rates(lasers, velocity, field, no_tensor.trap)
     dressed = OOT.tensor_scattering_rates(lasers, velocity, OOT.tensor_spectrum(position, no_tensor.trap))
     @test collect(dressed) ≈ collect(expected) rtol=1e-12
+end
+
+@testset "Optional state-resolved optical pumping" begin
+    P = OOT.OpticalPumping
+    origin = (0.0, 0.0, 0.0)
+    excited = Int(P.E_PLUS3)+1
+    dark = initialize_oot(optical_pumping=true, pumping_basis=:fixed_x, beam_intensity=0.0, time_step=1e-15)
+    _, momentum, state = OOT.step(origin,origin,excited,dark,Xoshiro(2))
+    @test state == excited
+    @test momentum == origin
+
+    lasers = (LaserParams(OOT.resonance, OOT.cooling_saturation_intensity, 1, :right_circular),
+              LaserParams(OOT.resonance, 0.0, -1, :left_circular))
+    # Starting in the stretched ground state, a transverse recoil and a
+    # return to ground in the same step require absorption and spontaneous decay.
+    one_step = initialize_oot(; optical_pumping=true, pumping_basis=:fixed_x, lasers)
+    ground = Int(P.G_PLUS)+1
+    outcomes = [OOT.step(origin,origin,ground,one_step,Xoshiro(seed)) for seed in 1:16]
+    @test any(outcomes) do (_, p, state)
+        state == ground && !iszero(hypot(p[2],p[3]))
+    end
+    config = initialize_oot(; optical_pumping=true, pumping_basis=:fixed_x, lasers, atom_count=20, total_steps=100,
+                             initial_temperature=0, initial_spread=0)
+    result = simulate(config; rng=Xoshiro(171))
+    @test all(s -> s in (Int(P.G_PLUS)+1,excited), result.states)
+    @test any(s -> s == excited, Iterators.flatten(result.state_history))
+    @test_throws ArgumentError initialize_oot(optical_trap=true, optical_pumping=true,
+                                               pumping_basis=:fixed_x, tensor_polarizability=3e-37)
+end
+
+
+@testset "Shared local Stark eigenbasis" begin
+    origin = (0.,0.,0.)
+    config = initialize_oot(optical_pumping=true, optical_trap=true)
+    c = local_force_coefficients(config)
+    @test isposdef(Symmetric(-c.position_jacobian))
+    @test maximum(real,c.eigenvalues) < 0
+    @test diag(c.position_jacobian) ≈ fill(c.position_jacobian[1,1],3)
+    @test sum(L'*L for L in OOT.SPONTANEOUS_OPERATORS) ≈ OOT.OpticalPumping.GAMMA*I
+    # Equal-energy eigensolver rotations must leave the lab jump operators invariant.
+    rng = Xoshiro(171)
+    basis(n) = Matrix(qr(randn(rng,ComplexF64,n,n)).Q)
+    a = OOT.local_optical_operators(config,
+        ((values=zeros(2),vectors=Matrix{ComplexF64}(I,2,2)),
+         (values=zeros(4),vectors=Matrix{ComplexF64}(I,4,4))),origin)
+    b = OOT.local_optical_operators(config,
+        ((values=zeros(2),vectors=basis(2)),(values=zeros(4),vectors=basis(4))),origin)
+    @test all(isapprox.(a,b;rtol=1e-12))
+    tensor = initialize_oot(optical_pumping=true,optical_trap=true,tensor_polarizability=3e-37,
+                            ground_scalar_polarizability=1e-39)
+    hg,he = OOT.local_stark_hamiltonians(origin,tensor.trap)
+    @test abs(hg[1,1]) > 0 && hg[1,1] == hg[2,2]
+    @test abs(he[1,2]) > 0
+end
+
+@testset "Temporary stimulated-emission switch" begin
+    origin = (0.,0.,0.)
+    for pumping_basis in (:local,:fixed_x)
+        off = initialize_oot(; optical_pumping=true,pumping_basis)
+        on = initialize_oot(; optical_pumping=true,pumping_basis,stimulated_emission=true)
+        @test OOT.pumping_stationary(off,origin,origin).stimulated == 0
+        @test OOT.pumping_stationary(off,origin,origin).spontaneous > 0
+        @test OOT.pumping_stationary(on,origin,origin).stimulated > 0
+    end
+    cfg = initialize_oot(optical_pumping=true,atom_count=2,total_steps=20)
+    result = simulate(cfg;rng=Xoshiro(22))
+    @test sum(result.emission_counts[1,:]) > 0
+    @test iszero(sum(result.emission_counts[2,:]))
+end
+
+@testset "Wavelength-derived auxiliary polarizabilities" begin
+    config = initialize_oot(optical_trap=true, tensor_enabled=true)
+    @test all(p -> p.beam.wavelength == 1479.7e-9, config.trap.pairs)
+    @test config.trap.excited.alpha_v ≈ 4.71725672552e-36
+    @test config.trap.tensor_polarizability ≈ -3.02839037139e-37
+    old = initialize_oot(optical_trap=true, auxiliary_wavelength=1000e-9)
+    @test all(p -> p.beam.wavelength == 1000e-9, old.trap.pairs)
+    @test old.trap.excited.alpha_v ≈ -3.15145706606e-39
+    @test old.trap.available_tensor_polarizability > 0
+    @test iszero(old.trap.tensor_polarizability)
+end
+
+@testset "Auxiliary waist escape cutoff" begin
+    config = initialize_oot(optical_trap=true, beam_intensity=0.0, atom_count=3,
+                           total_steps=2, initial_temperature=0.0)
+    width = config.escape_half_width
+    positions = [(width,width,0.0), (-1.01width,0.0,0.0), (0.0,0.0,1.01width)]
+    result = simulate(config; initial_positions=positions, rng=Xoshiro(2))
+    @test width ≈ 100e-6
+    @test result.escaped == [false,true,true]
+    @test length.(result.times) == [2,1,1]
+    drifting = initialize_oot(optical_trap=true, beam_intensity=0.0, atom_count=1,
+                             total_steps=10, initial_temperature=0.0, gravity=1e4)
+    result = simulate(drifting; initial_positions=[(0.99width,0.0,0.0)], rng=Xoshiro(2))
+    @test only(result.escaped)
+    @test last(only(result.times)) < result.duration
+end
+
+@testset "Auxiliary scattering loss" begin
+    # Exact Bernoulli survival for a constant hazard, at multiple step sizes.
+    b, R, fe, duration = 0.12, 10., 0.30, 0.25
+    expected = 1-exp(-b*R*fe*duration)
+    @test expected ≈ 0.0860688147
+    for n in (250,2500,25000,50000)
+        p = OOT.auxiliary_loss_probability(b*R*fe*duration/n)
+        @test -expm1(n*log1p(-p)) ≈ expected
+    end
+    config = initialize_oot(optical_trap=true,optical_pumping=true,
+                            auxiliary_scattering_loss=true,atom_count=16,total_steps=400,
+                            initial_spread=0,initial_temperature=10e-6)
+    line_data = config.auxiliary_loss
+    @test length(line_data.bands) == 2
+    @test line_data.branching ≈ 0.122257052438
+    operator = OOT.auxiliary_scattering_operator(line_data,config.trap.pairs,(0.,0.,0.))
+    @test isposdef(operator)
+    @test iszero(OOT.auxiliary_scattering_operator(line_data,(),(0.,0.,0.)))
+    result = simulate(config;rng=Xoshiro(171))
+    @test any(result.lost)
+    @test any(>(0),result.excited_dwell)
+    @test all(result.states[result.lost] .== OOT.METASTABLE_P2)
+    @test !any(result.lost .& result.escaped)
+    @test all(last(result.times[i]) == result.loss_times[i] for i in findall(result.lost))
+    @test last(OOT.sampled_populations(result).cumulative_loss) == count(result.lost)
+end
+
+@testset "Metastable repumping" begin
+    origin = (0.,0.,0.)
+    beam = RepumpBeam()
+    model = OOT.RepumpModel(beam)
+    @test sum(model.partial_A) ≈ beam.linewidth
+    @test 0 < model.partial_A[2] < beam.linewidth
+    for (level,channels) in model.channels
+        level.manifold === :D2 || continue
+        @test sum(c.rate for c in channels if c.kind === :spontaneous) ≈ beam.linewidth
+    end
+    @test_throws ArgumentError RepumpBeam(direction=(1,0,0),polarization=(1,0,0))
+    @test_throws ArgumentError initialize_oot(metastable_repumping=true)
+    config = initialize_oot(optical_trap=true,optical_pumping=true,auxiliary_scattering_loss=true,
+                            metastable_repumping=true,atom_count=16,total_steps=400,
+                            initial_spread=0,initial_temperature=10e-6)
+    result = simulate(config;rng=Xoshiro(171))
+    @test sum(length,result.shelving_times) > 0
+    @test sum(length,result.repumping_times) > 0
+    @test all(>=(0),Iterators.flatten(result.repumping_delays))
+    @test sum(length,result.repumping_times) <= sum(length,result.shelving_times)
+    @test !any(result.lost)
+    @test last(OOT.sampled_populations(result).cumulative_repumping) == sum(length,result.repumping_times)
+    no_light = initialize_oot(optical_trap=true,optical_pumping=true,auxiliary_scattering_loss=true,
+                              metastable_repumping=true,repump_beam=RepumpBeam(power=0.))
+    level = OOT.RepumpLevel(:P2,5,3)
+    @test OOT.repump_step(origin,origin,level,no_light,Xoshiro(5)) == (origin,origin,level,0.)
 end

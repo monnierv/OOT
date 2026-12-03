@@ -110,14 +110,14 @@ end
 
 Source slots 1, 2 and 3 supply the x, z and y gratings respectively.
 The y grating uses an independent shallow half-angle and the normal source's phase.
-Set `half_angle` to use one angle for all three gratings.
+Set `half_angle` or `wavelength` to use a shared value for all gratings.
 """
-function mirrored_pairs(pairs=DEFAULT_PAIRS; active_pairs=(1,2,3), y_half_angle=0.01, half_angle=nothing)
+function mirrored_pairs(pairs=DEFAULT_PAIRS; active_pairs=(1,2,3), y_half_angle=0.01, half_angle=nothing, wavelength=nothing)
     gratings, bisectors = (X_AXIS,Z_AXIS,Y_AXIS), (Z_AXIS,Y_AXIS,X_AXIS)
     return Tuple(Iterators.flatten(map(active_pairs) do i
         source = i == 3 ? pairs[i].beam : pairs[i]
         angle = isnothing(half_angle) ? (i == 3 ? y_half_angle : source.half_angle) : half_angle
-        beam = BeamPair(; source.wavelength, powers=source.powers ./ 2, source.waists,
+        beam = BeamPair(; wavelength=something(wavelength,source.wavelength), powers=source.powers ./ 2, source.waists,
                         half_angle=angle, source.phase)
         center = (source.center[1],0.0,source.center[2])
         map(sign -> MirroredBeamPair(beam, gratings[i], sign .* bisectors[i], center), (1,-1))
@@ -216,7 +216,7 @@ function evaluate(pairs, ground, excited, x, y, z)
     spin_intensity = 2 .* spin
     optical_spin = iszero(intensity) ? (0.0,0.0,0.0) : spin_intensity ./ intensity
     return (; ground=g, excited=e, shift=(e.energy - g.energy) / HPLANCK,
-            intensity, spin_intensity, optical_spin)
+            intensity, spin_intensity, optical_spin, position=(x,y,z))
 end
 
 # Each source beam's power is split between two mirrored copies.
@@ -230,6 +230,12 @@ const DEFAULT_GROUND = Manifold(alpha_v=0.0, gF=-0.000536, F=0.5, mF=0.5)
 const DEFAULT_EXCITED = Manifold(alpha_v=4.7e-36, gF=0.995, F=1.5, mF=1.5)
 
 const COOLING_WAVELENGTH = 556e-9
+const DEFAULT_COOLING_SATURATION = 0.75
+const DEFAULT_COOLING_WAIST = 5e-3
+
+# The cooling Rayleigh length is about 141 m at the default waist.
+# Use the transverse Gaussian profile with a constant waist in the atom cloud.
+cooling_envelope(transverse_squared, waist) = exp(-2transverse_squared/waist^2)
 const HBAR = HPLANCK / (2π)
 const COOLING_LINEWIDTH = 2π * 183e3  # angular Γ, rad/s
 const COOLING_WAVENUMBER = 2π / COOLING_WAVELENGTH
@@ -237,19 +243,22 @@ const COOLING_SATURATION_INTENSITY =
     π * HPLANCK * C0 * COOLING_LINEWIDTH / (3COOLING_WAVELENGTH^3)
 const YB171_MASS = 2.838465e-25
 
-"""A counterpropagating pair with detuning in rad/s and uniform intensity per beam in W/m²."""
+"""A counterpropagating pair with detuning in rad/s and peak intensity per beam in W/m²."""
 struct CoolingPair
     orientation::Float64
     along_y::Bool
     helicity::Int
     detuning::Float64
     intensity::Float64
+    waist::Float64
 
-    function CoolingPair(; orientation=0.0, along_y::Bool=false, helicity=1, detuning=-2π*120e3, intensity=COOLING_SATURATION_INTENSITY)
+    function CoolingPair(; orientation=0.0, along_y::Bool=false, helicity=1, detuning=-2π*120e3, intensity=DEFAULT_COOLING_SATURATION*COOLING_SATURATION_INTENSITY,
+                         waist=DEFAULT_COOLING_WAIST)
         all(isfinite, (orientation, detuning, intensity)) && intensity >= 0 ||
             throw(ArgumentError("cooling angle, detuning, and intensity must be finite, with intensity ≥ 0"))
         helicity in (-1, 1) || throw(ArgumentError("forward helicity must be +1 or -1"))
-        new(orientation, along_y, helicity, detuning, intensity)
+        waist > 0 || throw(ArgumentError("cooling waist radius must be positive"))
+        new(orientation, along_y, helicity, detuning, intensity, waist)
     end
 end
 
@@ -301,7 +310,11 @@ function cooling_response(sample, excited, cooling, velocity=any(p -> p.along_y,
                            (field.field_gradx, field.field_gradz)
         gradient = map(col -> zeeman * dot(col, direction), columns)
         offset = COOLING_WAVENUMBER * dot(axis, velocity) + pair.helicity * shift
-        saturation = pair.intensity / COOLING_SATURATION_INTENSITY
+        position = sample.position
+        transverse = position .- dot(position,direction) .* direction
+        envelope = cooling_envelope(sum(abs2,transverse),pair.waist)
+        log_gradient = -4 .* (n == 3 ? transverse : (transverse[1],transverse[3])) ./ pair.waist^2
+        saturation = pair.intensity * envelope / COOLING_SATURATION_INTENSITY
         forward, forward_slope = saturation_and_slope(pair.detuning - offset, saturation, linewidth)
         backward, backward_slope = saturation_and_slope(pair.detuning + offset, saturation, linewidth)
         total_saturation += forward + backward
@@ -311,10 +324,11 @@ function cooling_response(sample, excited, cooling, velocity=any(p -> p.along_y,
         for j in 1:n
             dx = pair.helicity * gradient[j]
             dv = axis[j] * COOLING_WAVENUMBER
-            denominator_position[j] += denominator_slope * dx
+            denominator_position[j] += denominator_slope * dx + (forward+backward)*log_gradient[j]
             denominator_velocity[j] += denominator_slope * dv
             for i in 1:n
-                position_jacobian[i,j] += numerator_slope * axis[i] * dx
+                position_jacobian[i,j] +=
+                    (numerator_slope*dx + recoil*(forward-backward)*log_gradient[j])*axis[i]
                 velocity_jacobian[i,j] += numerator_slope * axis[i] * dv
             end
         end
@@ -333,7 +347,7 @@ end
 function cartesian_cooling(cooling)
     return map(enumerate(cooling) |> Tuple) do (i, pair)
         pair.along_y ? pair : CoolingPair(; orientation=(i-1)*π/2,
-                                         pair.helicity, pair.detuning, pair.intensity)
+                                         pair.helicity, pair.detuning, pair.intensity, pair.waist)
     end
 end
 

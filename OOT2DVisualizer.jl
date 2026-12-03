@@ -299,28 +299,28 @@ function plot_viewer(; pairs=DEFAULT_PAIRS, ground=DEFAULT_GROUND, excited=DEFAU
     end
     cooling_controls = GridLayout(settings_fig[3,1:3])
     cooling_boxes = map(enumerate(cooling[1:2]) |> collect) do (i, pair)
-        Label(cooling_controls[i,1], "556 nm pair $i · angle (°), forward helicity ±1, detuning (kHz), intensity (W/m²)";
+        Label(cooling_controls[i,1], "556 nm pair $i · angle (°), forward helicity ±1, detuning (kHz), peak intensity (W/m²)";
               halign=:left, fontsize=14)
         Textbox(cooling_controls[i,2]; width=340,
             stored_string=join((rad2deg(pair.orientation), pair.helicity, pair.detuning/(2π*1000), pair.intensity), ", "))
     end
     y_pair = length(cooling) == 3 ? cooling[3] : CoolingPair(along_y=true)
-    Label(cooling_controls[3,1], "556 nm pair ±y · forward helicity ±1, detuning (kHz), intensity (W/m²)";
+    Label(cooling_controls[3,1], "556 nm pair ±y · forward helicity ±1, detuning (kHz), peak intensity (W/m²)";
           halign=:left, fontsize=14)
     y_cooling_box = Textbox(cooling_controls[3,2]; width=340,
         stored_string=join((y_pair.helicity, y_pair.detuning/(2π*1000), y_pair.intensity), ", "))
     y_cooling_menu = Menu(cooling_controls[3,3]; options=[("Off",false),("On",true)],
                           default=length(cooling) == 3 ? "On" : "Off")
     function read_cooling()
-        planar = Tuple(map(cooling_boxes) do box
+        planar = Tuple(map(cooling_boxes, cooling[1:2]) do box, pair
             angle, helicity, detuning, intensity = read_values(box, 4)
             CoolingPair(; orientation=deg2rad(angle), helicity=Int(helicity),
-                        detuning=2π*1000*detuning, intensity)
+                        detuning=2π*1000*detuning, intensity, pair.waist)
         end)
         y_cooling_menu.selection[] || return planar
         helicity, detuning, intensity = read_values(y_cooling_box, 3)
         return (planar..., CoolingPair(; along_y=true, helicity=Int(helicity),
-                                      detuning=2π*1000*detuning, intensity))
+                                      detuning=2π*1000*detuning, intensity, waist=y_pair.waist))
     end
     open_settings = Button(fig[3,1]; label="Parameters…")
     on(open_settings.clicks) do _
