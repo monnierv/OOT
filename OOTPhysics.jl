@@ -113,7 +113,7 @@ The y grating uses an independent shallow half-angle and the normal source's pha
 Set `half_angle` to use one angle for all three gratings.
 """
 function mirrored_pairs(pairs=DEFAULT_PAIRS; active_pairs=(1,2,3), y_half_angle=0.01, half_angle=nothing)
-    gratings, bisectors = (X_AXIS,Z_AXIS,Y_AXIS), (Z_AXIS,X_AXIS,Z_AXIS)
+    gratings, bisectors = (X_AXIS,Z_AXIS,Y_AXIS), (Z_AXIS,Y_AXIS,X_AXIS)
     return Tuple(Iterators.flatten(map(active_pairs) do i
         source = i == 3 ? pairs[i].beam : pairs[i]
         angle = isnothing(half_angle) ? (i == 3 ? y_half_angle : source.half_angle) : half_angle
@@ -160,6 +160,30 @@ function pair_spin(pair, x, y, z)
 end
 pair_spin(pair, x, z) = pair_spin(pair, x, 0.0, z)
 
+"""Sum the real, traceless polarization coherency matrices of independent beam pairs."""
+function polarization_quadrupole(pairs, position)
+    Q = zeros(3,3)
+    for pair in pairs
+        beam = pair isa BeamPair ? pair : pair.beam
+        center = pair isa MirroredBeamPair ? pair.center : (beam.center[1],0.0,beam.center[2])
+        offset = position .- center
+        (k1,k2), (e1,e2) = beam_geometry(pair)
+        i1 = first(gaussian_at(beam,1,k1,offset))
+        i2 = first(gaussian_at(beam,2,k2,offset))
+        phase = (2π/beam.wavelength)*dot(k1 .- k2,offset) + beam.phase
+        interference = sqrt(i1)*sqrt(i2)*cos(phase)
+        intensity = i1+i2+2interference*dot(e1,e2)
+        for j in 1:3, i in 1:3
+            Q[i,j] += i1*e1[i]*e1[j] + i2*e2[i]*e2[j] +
+                      interference*(e1[i]*e2[j]+e2[i]*e1[j])
+        end
+        for i in 1:3
+            Q[i,i] -= intensity/3
+        end
+    end
+    return Q
+end
+
 function manifold_observables(state, spin, gradients)
     axis = state.axis
     field_coefficient = -state.alpha_v / (2C0 * EPS0 * MU_B * state.gF * state.F)
@@ -203,7 +227,7 @@ const DEFAULT_PAIRS = (BeamPair(powers=DEFAULT_SOURCE_POWERS, waists=DEFAULT_WAI
                                 orientation=3π/4, p_forward=true),
                        NormalBeamPair(powers=DEFAULT_SOURCE_POWERS, waists=DEFAULT_WAISTS, phase=0.0))
 const DEFAULT_GROUND = Manifold(alpha_v=0.0, gF=-0.000536, F=0.5, mF=0.5)
-const DEFAULT_EXCITED = Manifold(alpha_v=2e-36, gF=0.995, F=1.5, mF=1.5)
+const DEFAULT_EXCITED = Manifold(alpha_v=4.7e-36, gF=0.995, F=1.5, mF=1.5)
 
 const COOLING_WAVELENGTH = 556e-9
 const HBAR = HPLANCK / (2π)

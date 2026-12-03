@@ -88,3 +88,22 @@ end
     @test single ≈ OOT.decay_rate / 4
     @test sum(rates) < OOT.decay_rate / 2
 end
+
+@testset "Residual tensor coupling" begin
+    origin = (0.0, 0.0, 0.0)
+    config = initialize_oot(optical_trap=true, tensor_polarizability=2.5e-37)
+    Q = OOTPhysics.polarization_quadrupole(config.trap.pairs, origin)
+    @test abs(tr(Q)) < 1e-8
+    @test Q[1,2] ≈ -63660.9162091
+    H = OOT.tensor_hamiltonian(origin, config.trap)
+    @test ishermitian(H)
+    @test maximum(abs, eigvals(Hermitian(H))) / (2π) ≈ 13573.0887929
+    no_tensor = initialize_oot(optical_trap=true)
+    position = (4e-6, 7e-6, -9e-6)
+    velocity = (0.04, -0.03, 0.02)
+    lasers = no_tensor.molasses_lasers
+    field = OOT.trap_field(position, no_tensor.trap)
+    expected = OOT.trap_scattering_rates(lasers, velocity, field, no_tensor.trap)
+    dressed = OOT.tensor_scattering_rates(lasers, velocity, OOT.tensor_spectrum(position, no_tensor.trap))
+    @test collect(dressed) ≈ collect(expected) rtol=1e-12
+end

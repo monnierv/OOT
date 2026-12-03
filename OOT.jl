@@ -12,6 +12,7 @@ module OOT
 using Random
 using LinearAlgebra
 using Statistics
+using Printf
 using CairoMakie
 
 export initialize_oot, simulate, plot_trajectories, plot_trajectories_3d, plot_results, LaserParams
@@ -56,6 +57,7 @@ struct OpticalTrap{P,C}
     pairs::P
     excited::OOTPhysics.Manifold
     conservative_manifold::C
+    tensor_polarizability::Float64
 end
 
 struct OOTConfig{N,T}
@@ -112,6 +114,10 @@ the origin. Set `conservative_force=:ground` or `:excited` to apply the full
 3D vector Stark gradient for that fixed manifold and its selected mF.
 The default is `:off`. The fixed-manifold force is independent of the
 scattering cycle, which does not resolve internal-state populations.
+Set `tensor_polarizability` (SI) to include a flat excited-state tensor response
+in scattering. The F=3/2 eigenstates redistribute each beam's stretched-state
+oscillator strength. The projected vector detuning convention is retained.
+Tensor spectra update once per time step. Doppler shifts update at each event.
 """
 function initialize_oot(;
     atom_count::Integer=100,
@@ -130,6 +136,7 @@ function initialize_oot(;
     auxiliary_pairs=nothing,
     excited_manifold::OOTPhysics.Manifold=OOTPhysics.DEFAULT_EXCITED,
     conservative_force::Symbol=:off,
+    tensor_polarizability::Real=0.0,
 )
     atom_count > 0 && total_steps >= 0 && record_interval > 0 ||
         throw(ArgumentError("require atom_count > 0, total_steps ≥ 0, and record_interval > 0"))
@@ -157,11 +164,16 @@ function initialize_oot(;
         throw(ArgumentError("conservative_force must be :off, :ground, or :excited"))
     optical_trap || conservative_force === :off ||
         throw(ArgumentError("conservative_force requires optical_trap=true"))
+    isfinite(Float64(tensor_polarizability)) ||
+        throw(ArgumentError("tensor_polarizability must be finite"))
+    if !iszero(tensor_polarizability) && (!optical_trap || excited_manifold.F != 1.5)
+        throw(ArgumentError("tensor scattering requires optical_trap=true and excited F=3/2"))
+    end
     trap = if optical_trap
         trap_pairs = isnothing(auxiliary_pairs) ? OOTPhysics.mirrored_pairs() : Tuple(auxiliary_pairs)
         manifold = conservative_force === :ground ? OOTPhysics.DEFAULT_GROUND :
                    conservative_force === :excited ? excited_manifold : nothing
-        OpticalTrap(trap_pairs, excited_manifold, manifold)
+        OpticalTrap(trap_pairs, excited_manifold, manifold, Float64(tensor_polarizability))
     else
         isnothing(auxiliary_pairs) || throw(ArgumentError("auxiliary_pairs requires optical_trap=true"))
         nothing
@@ -211,8 +223,55 @@ function trap_scattering_rates(beams, velocity, field, trap)
     return OOTPhysics.scattering_scale(sum(weights), decay_rate) .* weights
 end
 
+const COOLING_SPIN = let up = diagm(1=>sqrt.([3.0,4.0,3.0]))
+    (complex.((up+up')/2), (up-up')/(2im), complex.(diagm([1.5,0.5,-0.5,-1.5])))
+end
+const SPIN_QUADRUPOLES = [(a*b+b*a)/2 for a in COOLING_SPIN,b in COOLING_SPIN]
+const STRETCHED_STATES = map(COOLING_SPIN) do axis
+    states = eigen(Hermitian(axis)).vectors
+    (states[:,1], states[:,end])
+end
+
+has_tensor(::Nothing) = false
+has_tensor(trap::OpticalTrap) = !iszero(trap.tensor_polarizability)
+
+"""Tensor Stark Hamiltonian in angular-frequency units, in the m_z basis."""
+function tensor_hamiltonian(position, trap)
+    Q = OOTPhysics.polarization_quadrupole(trap.pairs, position)
+    F = trap.excited.F
+    scale = -3trap.tensor_polarizability/(2C0*OOTPhysics.EPS0*OOTPhysics.HBAR*F*(2F-1))
+    return scale * sum(Q[i,j]*SPIN_QUADRUPOLES[i,j] for i in 1:3,j in 1:3)
+end
+
+function tensor_spectrum(position, trap)
+    H = tensor_hamiltonian(position, trap)
+    field = trap_field(position, trap)
+    return ntuple(3) do axis
+        # A stretched level must recover the effective unit Zeeman shift
+        # when the tensor coupling vanishes, as in the original rate model.
+        projection = zeeman_projection(field, trap, axis)
+        spectrum = eigen(Hermitian(H + (projection/trap.excited.F)*COOLING_SPIN[axis]))
+        shifts = Tuple(spectrum.values)
+        weights = map(state -> Tuple(abs2.(spectrum.vectors' * state)), STRETCHED_STATES[axis])
+        return (; shifts, weights)
+    end
+end
+
+function tensor_scattering_rates(beams, velocity, spectrum)
+    weights = map(beams) do laser
+        line = spectrum[laser.axis]
+        helicity = laser.polarization === RIGHT_CIRCULAR ? 2 : 1
+        delta = 2π * (laser.frequency - resonance) -
+                (2π * laser.frequency / C0) * laser.direction * velocity[laser.axis]
+        s = laser.intensity / cooling_saturation_intensity
+        sum(line.weights[helicity] .* map(shift ->
+            OOTPhysics.detuned_saturation(delta-shift,s,decay_rate), line.shifts))
+    end
+    return OOTPhysics.scattering_scale(sum(weights), decay_rate) .* weights
+end
+
 # Thin a Poisson process bounded by each beam's isolated on-resonance rate.
-# Evaluate all beam rates at the candidate event position and velocity.
+# Evaluate Doppler shifts at each event. Hold dressed spectra fixed within a time step.
 function trap_step(position, momentum, config, rng)
     remaining = config.time_step
     gravity = (config.mass * config.gravity, 0.0, 0.0)
@@ -222,6 +281,7 @@ function trap_step(position, momentum, config, rng)
     bounds = map(laser -> OOTPhysics.effective_rate(0.0, laser.intensity / cooling_saturation_intensity,
                                                    decay_rate), beams)
     total = sum(bounds)
+    spectrum = has_tensor(config.trap) && total > 0 ? tensor_spectrum(position, config.trap) : nothing
     while remaining > 0
         wait = iszero(total) ? Inf : randexp(rng) / total
         dt = min(wait, remaining)
@@ -243,8 +303,10 @@ function trap_step(position, momentum, config, rng)
             index += 1
         end
         laser = beams[index]
-        field = trap_field(position, config.trap)
-        rates = trap_scattering_rates(beams, momentum ./ config.mass, field, config.trap)
+        velocity = momentum ./ config.mass
+        rates = isnothing(spectrum) ?
+                trap_scattering_rates(beams, velocity, trap_field(position, config.trap), config.trap) :
+                tensor_scattering_rates(beams, velocity, spectrum)
         threshold < rates[index] || continue
 
         # A complete effective scattering cycle gives directed absorption recoil
@@ -263,12 +325,13 @@ function step(position, momentum, _state, config, rng)
 end
 
 function local_mean_force(velocity::NTuple{3,Real}, config; position=(0.0, 0.0, 0.0))
-    field = trap_field(position, config.trap)
     force = [config.mass * config.gravity, 0.0, 0.0]
     if has_conservative_force(config.trap)
         force .+= vector_stark_force(position, config.trap)
     end
-    rates = trap_scattering_rates(config.molasses_lasers, velocity, field, config.trap)
+    rates = has_tensor(config.trap) ?
+            tensor_scattering_rates(config.molasses_lasers, velocity, tensor_spectrum(position, config.trap)) :
+            trap_scattering_rates(config.molasses_lasers, velocity, trap_field(position, config.trap), config.trap)
     for (laser, rate) in zip(config.molasses_lasers, rates)
         recoil = HPLANCK * laser.frequency / C0 * laser.direction
         force[laser.axis] += recoil * rate
@@ -305,7 +368,12 @@ function cloud_summary(positions, momenta, mass)
         velocities = [p[axis] / mass for p in momenta]
         mass * var(velocities; corrected=false) / k_B
     end
-    return (median_distance=median(norm.(positions)),
+    radii = norm.(positions)
+    closest_half = partialsort(radii, 1:cld(length(radii), 2))
+    return (median_distance=median(radii),
+            rms_position=sqrt(mean(abs2, radii)),
+            closest_half_rms_position=sqrt(mean(abs2, closest_half)),
+            average_position=mean(radii),
             median_absolute_position=median(abs(p[1]) for p in positions),
             average_speed=mean(speeds),
             rms_speed=sqrt(mean(abs2, speeds)),
@@ -409,18 +477,25 @@ function update_trajectory_plot!(paths, endpoints, axis, result)
     autolimits!(axis)
 end
 
-function trajectory_axis(layout, count)
+function trajectory_axis(layout, count; positions_only=Observable(false), replaying=Observable(false))
     axis = Axis3(layout; xlabel="x (µm)", ylabel="y (µm)", zlabel="z (µm)",
                  title="$count atom trajectories", aspect=:data)
+    show_paths = lift((positions,playing) -> !positions && !playing, positions_only,replaying)
+    show_starts = lift((positions,playing) -> positions && !playing, positions_only,replaying)
+    show_endpoints = lift(!, replaying)
     palette = Makie.wong_colors()
     paths = [Observable(Point3f[]) for _ in 1:count]
     endpoints = [Observable(Point3f[]) for _ in 1:count]
+    replay_points = [Observable(Point3f[]) for _ in 1:count]
     for i in 1:count
         color = palette[mod1(i, length(palette))]
-        lines!(axis, paths[i]; color, linewidth=1.5)
-        scatter!(axis, endpoints[i]; color, markersize=7)
+        lines!(axis, paths[i]; color, linewidth=1.5, visible=show_paths)
+        starts = lift(points -> first(points, min(1, length(points))), paths[i])
+        scatter!(axis, starts; color, marker=:xcross, markersize=10, visible=show_starts)
+        scatter!(axis, endpoints[i]; color, markersize=7, visible=show_endpoints)
+        scatter!(axis, replay_points[i]; color, markersize=8, visible=replaying)
     end
-    return (; paths, endpoints, axis)
+    return (; paths, endpoints, replay_points, axis)
 end
 
 """Plot atom paths in three dimensions, in micrometres."""
@@ -442,8 +517,17 @@ end
 function trajectory_viewer(; total_steps=25_000)
     count = 20
     figure = Figure(size=(1080, 850))
-    plot = trajectory_axis(figure[2, 1], count)
     controls = GridLayout(figure[1, 1])
+    display_controls = GridLayout(controls[2, 1:10]; tellwidth=false)
+    positions_only = Toggle(display_controls[1, 1]; active=false)
+    Label(display_controls[1, 2], "Start/end only (× start, ● end)")
+    replaying = Observable(false)
+    replay_label = lift(active -> active ? "Stop replay" : "Replay", replaying)
+    replay = Button(display_controls[1, 3]; label=replay_label)
+    replay_time = Label(display_controls[1, 4], ""; width=110)
+    plot = trajectory_axis(figure[2, 1], count; positions_only=positions_only.active, replaying)
+    history = Ref{Union{Nothing,Vector{Vector{Float64}}}}(nothing)
+    replay_generation = Ref(0)
     angle = Observable(first(OOTPhysics.DEFAULT_PAIRS).half_angle)
     alpha = Observable(OOTPhysics.DEFAULT_EXCITED.alpha_v)
     running = Ref(false)
@@ -459,7 +543,12 @@ function trajectory_viewer(; total_steps=25_000)
     conservative = Menu(controls[1, 7];
                         options=[("Stark force off", :off), ("Fixed ground state", :ground),
                                  ("Fixed excited state", :excited)], default="Stark force off")
-    reload = Button(controls[1, 8]; label="Reload")
+    tensor = Toggle(controls[1, 8]; active=false)
+    Label(controls[1, 9], "Tensor")
+    reload = Button(controls[1, 10]; label="Reload")
+    on(tensor.active) do _
+        running[] || (status.text[] = "Press Reload to apply these settings.")
+    end
     on(conservative.selection) do _
         running[] || (status.text[] = "Press Reload to apply these settings.")
     end
@@ -473,34 +562,82 @@ function trajectory_viewer(; total_steps=25_000)
             status.text[] = "Press Reload to apply these settings."
         end
     end
+    function stop_replay()
+        replay_generation[] += 1
+        replaying[] = false
+        replay_time.text[] = ""
+    end
+
+    on(replay.clicks) do _
+        if replaying[]
+            stop_replay()
+            return
+        end
+        times = history[]
+        (running[] || isnothing(times)) && return
+        duration = maximum(last, times)
+        iszero(duration) && return
+        replay_generation[] += 1
+        generation = replay_generation[]
+        for i in eachindex(times)
+            plot.replay_points[i][] = [first(plot.paths[i][])]
+        end
+        replaying[] = true
+        @async begin
+            start = time_ns()
+            while generation == replay_generation[]
+                fraction = min((time_ns()-start)/4e9, 1.0)
+                t = fraction * duration
+                for i in eachindex(times)
+                    frame = searchsortedlast(times[i],t)
+                    plot.replay_points[i][] = [plot.paths[i][][frame]]
+                end
+                replay_time.text[] = "$(round(t; digits=3)) s"
+                fraction == 1 && break
+                sleep(1/30)
+            end
+            generation == replay_generation[] && stop_replay()
+        end
+    end
+
     on(reload.clicks) do _
         running[] && return
+        stop_replay()
         running[] = true
         status.text[] = "Simulating atom trajectories…"
         half_angle, alpha_v = angle[], alpha[]
         conservative_force = conservative.selection[]
+        tensor_polarizability = tensor.active[] ? 3.0e-37 : 0.0
         @async try
             pairs = OOTPhysics.mirrored_pairs(; half_angle)
             excited = OOTPhysics.Manifold(; alpha_v, gF=0.995, F=1.5, mF=1.5)
             config = initialize_oot(; atom_count=count, optical_trap=true, auxiliary_pairs=pairs,
                                     excited_manifold=excited, initial_temperature=10e-6,
-                                    conservative_force, total_steps, record_interval=5)
+                                    conservative_force, tensor_polarizability, total_steps, record_interval=5)
             well_half_width = first(pairs).beam.wavelength / (4sin(half_angle))
             rng = Random.default_rng()
             initial_positions = central_load_positions(rng, count, 0.7 * well_half_width)
             result = simulate(config; rng, initial_positions, yield_interval=100)
             update_trajectory_plot!(plot.paths, plot.endpoints, plot.axis, result)
+            history[] = result.times
             contained = Base.count(result.trajectories) do trajectory
                 all(p -> all(x -> abs(x) <= well_half_width, p), trajectory)
             end
-            status.text[] = "$contained / $count stayed in the central well · $(result.duration) s"
+            final = result.final
+            temperature = @sprintf("%#.3g µK", 1e6 * final.kinetic_temperature)
+            rms_position = @sprintf("%#.3g µm", 1e6 * final.closest_half_rms_position)
+            average_position = @sprintf("%#.3g µm", 1e6 * final.average_position)
+            status.text[] = "$contained / $count stayed in the central well · $(result.duration) s · Final T = $temperature · Closest-half RMS radius = $rms_position"
+            println("Final T = ", temperature)
+            println("Final RMS position (closest half) = ", rms_position)
+            println("Final average position (mean radius) = ", average_position)
         catch err
             status.text[] = sprint(showerror, err)
         finally
             running[] = false
         end
     end
-    return (; figure, reload, angle_down, angle_up, alpha_down, alpha_up, angle, alpha, conservative, status, plot, running)
+    return (; figure, reload, angle_down, angle_up, alpha_down, alpha_up, angle, alpha, conservative, tensor, positions_only, replay, replaying, replay_time, status, plot, running)
 end
 
 function endpoint_legend(layout)
