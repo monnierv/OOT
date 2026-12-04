@@ -129,14 +129,15 @@ const TRANSVERSE_BISECTORS = ((0.,1.,1.),(1.,0.,1.),(1.,1.,0.))
 const PAIR_OFFSETS_HZ = (80e6,100e6,120e6)
 const COOLING_AXES_3D = ((1.,1.,1.),(1.,-1.,0.),(1.,1.,-2.))
 
-function transverse_pairs(sources=DEFAULT_PAIRS;active_pairs=(1,2,3),y_half_angle=0.01,half_angle=nothing,power_scale=1.0,wavelength=nothing)
+function transverse_pairs(sources=DEFAULT_PAIRS;active_pairs=(1,2,3),y_half_angle=0.01,half_angle=nothing,power_scale=1.0,wavelength=nothing,waists=nothing)
     # The original UI's slots are x, z, y.
     return map(active_pairs) do slot
         i = (1,3,2)[slot]
         p = slot==3 ? sources[slot].beam : sources[slot]
         shifted_wavelength = C0/(C0/something(wavelength,p.wavelength)+PAIR_OFFSETS_HZ[i])
         angle = something(half_angle,i==2 ? y_half_angle : p.half_angle)
-        beam = BeamPair(; wavelength=shifted_wavelength,powers=power_scale .* p.powers,p.waists,half_angle=angle,p.phase)
+        beam = BeamPair(; wavelength=shifted_wavelength,powers=power_scale .* p.powers,
+                        waists=something(waists,p.waists),half_angle=angle,p.phase)
         bisector = TRANSVERSE_BISECTORS[i] ./ sqrt(2)
         MirroredBeamPair(beam,TRANSVERSE_AXES[i],bisector,(p.center[1],0.,p.center[2]))
     end

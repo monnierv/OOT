@@ -156,7 +156,8 @@ end
 Use `geometry=:transverse` for the three frequency-offset auxiliary pairs,
 rotated cooling axes, and the 1479.7646 nm baseline. This selects local optical
 pumping, stimulated emission, tensor shifts, and occupied-state conservative
-forces. The defaults are 12.877 mW total auxiliary power, a 10 mrad half-angle,
+forces. The defaults are 51.508 mW total auxiliary power, a 200 µm waist radius,
+a 10 mrad half-angle,
 −833.276 kHz bare detuning (−200 kHz at the center before resolved tensor
 splitting), 20 atoms at 10 µK, and 250 ms with a 10 µs timestep. In `simulate`,
 transverse atoms without supplied positions load uniformly in a central sphere
@@ -243,7 +244,7 @@ function initialize_oot(;
     optical_trap::Bool=!isnothing(geometry),
     auxiliary_pairs=nothing,
     auxiliary_wavelength::Union{Nothing,Real}=nothing,
-    auxiliary_power::Real=TRANSVERSE_POWER,
+    auxiliary_power::Real=geometry===:transverse ? TRANSVERSE_POWER : 12.877e-3,
     auxiliary_half_angle::Union{Nothing,Real}=nothing,
     excited_manifold::Union{Nothing,OOTPhysics.Manifold}=nothing,
     conservative_force::Symbol=geometry===:transverse ? :occupied : :off,

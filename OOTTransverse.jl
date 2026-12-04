@@ -1,6 +1,7 @@
 # Shared physical parameters and Hamiltonians for the transverse geometry.
 const TRANSVERSE_WAVELENGTH = 1479.7646e-9
-const TRANSVERSE_POWER = 12.877e-3
+const TRANSVERSE_POWER = 51.508e-3
+const TRANSVERSE_WAIST = 200e-6
 const TRANSVERSE_HALF_ANGLE = 0.01
 # The baseline scalar transition shift is -633.2759245 kHz.
 const TRANSVERSE_DETUNING = -833275.9244991544
@@ -10,7 +11,8 @@ function transverse_setup(wavelength,half_angle,power)
     isfinite(power) && power>0 || throw(ArgumentError("auxiliary_power must be positive and finite"))
     nominal = OOTPhysics.transverse_pairs(;wavelength,half_angle)
     power_scale = power/sum(p->sum(p.beam.powers),nominal)
-    pairs = OOTPhysics.transverse_pairs(;wavelength,half_angle,power_scale)
+    pairs = OOTPhysics.transverse_pairs(;wavelength,half_angle,power_scale,
+                                        waists=(TRANSVERSE_WAIST,TRANSVERSE_WAIST))
     responses = map(pairs) do pair
         map(model->PolarizabilityExplorer.polarizabilities(model,pair.beam.wavelength*1e9),
             (GROUND_POLARIZABILITY_MODEL,COOLING_VECTOR_TENSOR_MODEL))
