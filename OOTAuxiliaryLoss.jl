@@ -1,6 +1,5 @@
-# Included inside OOT. Weak ³P₁ → ³D₂ scattering contributes a loss
-# hazard only; a surviving auxiliary scattering event has no recoil
-# or state redistribution in this loss-only model.
+# Included inside OOT. The same weak-excitation rate operator feeds the
+# legacy shelving hazard and the resolved auxiliary photon-jump mode.
 struct AuxiliaryLossBand
     omega::Float64
     dipoles::NTuple{3,Matrix{Float64}}
@@ -54,8 +53,9 @@ end
 
 Use the bare hyperfine detunings and total recorded ³D₂ linewidth. Pair
 fields interfere coherently, while rates add across mutually incoherent pairs.
-The weak-excitation expression omits auxiliary saturation, recoil, and
-auxiliary Doppler and Stark corrections to the detuning.
+The weak-excitation rate expression uses bare auxiliary transition
+frequencies and sums the resolved intermediate hyperfine contributions
+incoherently. Recoil and the decay destination are sampled at the jump.
 """
 function auxiliary_scattering_operator(model, pairs, position)
     result = zeros(ComplexF64,4,4)
@@ -73,3 +73,51 @@ function auxiliary_scattering_operator(model, pairs, position)
 end
 
 auxiliary_loss_probability(hazard) = -expm1(-hazard)
+
+# Per-trajectory counters for the resolved weak-excitation scattering model.
+Base.@kwdef mutable struct AuxiliaryPhotonStats
+    events::Int = 0
+    returned::Int = 0
+    shelved::Int = 0
+    expected::Float64 = 0.
+    p2_dwell::Float64 = 0.
+    aux_recoil_energy::Float64 = 0.
+    repump_recoil_energy::Float64 = 0.
+    p1_decay_recoil_energy::Float64 = 0.
+    repump_absorption::Int = 0
+    repump_stimulated::Int = 0
+    repump_spontaneous::Int = 0
+end
+
+# Sample which internally coherent pair and resolved upper hyperfine level
+# scattered. Distinct optical pair frequencies are mutually incoherent.
+function auxiliary_decay_event(rng,model,pairs,position,psi)
+    candidates = [(pair,band,omega,amplitude,
+                   sum(abs2,amplitude)/(model.linewidth^2+4*(omega-band.omega)^2))
+        for pair in pairs for (omega,polarization) in (auxiliary_light(pair,position),)
+        for band in model.bands
+        for amplitude in (sum(p*D for (p,D) in zip(polarization,band.dipoles))*psi,)]
+    pair,_,omega,amplitude,_ = candidates[weighted_event(map(last,candidates),rng)]
+    # Resolve the lab hyperfine decay channels by their line strengths. The
+    # emitted polarization and photon direction are not observed here.
+    two_f = length(amplitude)-1
+    upper = RepumpLevel(:D2,two_f,two_f-2*(weighted_event(abs2.(amplitude),rng)-1))
+    shelved = rand(rng)<model.branching
+    J,manifold,Fs = shelved ? (2,:P2,(3,5)) : (1,:P1,(1,3))
+    levels = repump_levels(manifold,Fs)
+    level = levels[weighted_event([dipole_branch(J,2,l,upper) for l in levels],rng)]
+    line = only(l for l in YB171.lines if l.from_manifold==(shelved ? 4 : 3) && l.to_manifold==7)
+    lower = only(m for m in YB171.manifolds if m.id==line.from_manifold)
+    p1 = only(m for m in YB171.manifolds if m.id==3)
+    # Kramers–Heisenberg outgoing photon energy uses the incident photon
+    # energy plus the difference of the initial and final atomic energies.
+    hfs(m,F) = Atom.hyperfine_energy(m.A_hfs,0.,m.two_j,F,1)
+    outgoing = omega + line.freq - only(l.freq for l in YB171.lines if l.from_manifold==3 && l.to_manifold==7) +
+               2π*(hfs(p1,3)-hfs(lower,level.two_f))
+    directions = OOTPhysics.beam_geometry(pair).directions
+    # For a coherent shallow-angle pair use its mean photon momentum.
+    k = (directions[1].+directions[2])./2
+    incoming_recoil = (OOTPhysics.HBAR*omega/C0).*k
+    outgoing_recoil = (-OOTPhysics.HBAR*outgoing/C0).*emission_direction(rng,2rand(rng)-1)
+    return (;level,incoming_recoil,outgoing_recoil)
+end

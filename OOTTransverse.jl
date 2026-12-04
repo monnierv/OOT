@@ -1,8 +1,9 @@
 # Shared physical parameters and Hamiltonians for the transverse geometry.
-const TRANSVERSE_WAVELENGTH = 1478.85e-9
-const TRANSVERSE_POWER = 12.91e-3
+const TRANSVERSE_WAVELENGTH = 1479.7646e-9
+const TRANSVERSE_POWER = 12.877e-3
 const TRANSVERSE_HALF_ANGLE = 0.01
-const TRANSVERSE_DETUNING = 120e3
+# The baseline scalar transition shift is -633.2759245 kHz.
+const TRANSVERSE_DETUNING = -833275.9244991544
 const GROUND_POLARIZABILITY_MODEL = PolarizabilityExplorer.polarizability_model(1,1)
 
 function transverse_setup(wavelength,half_angle,power)

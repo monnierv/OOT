@@ -271,3 +271,20 @@ end
     end
     @test check_load(1e-5) == check_load(5e-6)
 end
+
+@testset "Resolved auxiliary scattering and dark drift" begin
+    c = initialize_oot(;geometry=:transverse,auxiliary_photon_scattering=true)
+    stats = OOT.AuxiliaryPhotonStats()
+    level = OOT.RepumpLevel(:P2,5,1)
+    velocity = (0.02,-0.01,0.)
+    duration = c.time_step/3
+    p,m,state,remaining = OOT.auxiliary_dark_step((0.,0.,0.),c.mass.*velocity,
+                                                  level,c,Xoshiro(17),stats;duration)
+    @test all(isapprox.(p,duration.*velocity))
+    @test m == c.mass.*velocity
+    @test state == level && remaining==0.
+    @test stats.p2_dwell == duration
+    @test isnothing(c.repumper)
+    R = OOT.auxiliary_scattering_operator(c.auxiliary_loss,c.trap.pairs,(0.,0.,0.))
+    @test sqrt(R)'*sqrt(R) ≈ R
+end

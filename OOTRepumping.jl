@@ -177,9 +177,35 @@ function weighted_event(weights,rng)
     return something(findlast(>(0),weights),firstindex(weights))
 end
 
-function repump_step(position,momentum,level,config,rng)
-    remaining = config.time_step
+function auxiliary_drift(position,momentum,dt,config)
     gravity = config.gravity
+    position = position .+ momentum .* (dt/config.mass) .+ (gravity*dt^2/2,0.,0.)
+    momentum = momentum .+ (config.mass*gravity*dt,0.,0.)
+    return position,momentum
+end
+
+function auxiliary_dark_step(position,momentum,level,config,rng,stats;duration=config.time_step)
+    dt = duration
+    if level.manifold===:P2
+        stats.p2_dwell += dt
+        p,m = auxiliary_drift(position,momentum,dt,config)
+        return p,m,level,0.
+    end
+    wait = randexp(rng)/OpticalPumping.GAMMA
+    p,m = auxiliary_drift(position,momentum,min(wait,dt),config)
+    wait>=dt && return p,m,level,0.
+    ground = repump_levels(:ground,(1,))
+    destination = ground[weighted_event([dipole_branch(0,1,l,level) for l in ground],rng)]
+    p1 = only(m for m in YB171.manifolds if m.id==3)
+    omega = cooling_line.freq+2π*Atom.hyperfine_energy(p1.A_hfs,0.,p1.two_j,level.two_f,1)
+    recoil = OOTPhysics.HBAR*omega/C0
+    stats.p1_decay_recoil_energy += recoil^2/(2config.mass)
+    m = m .- recoil .* emission_direction(rng,2rand(rng)-1)
+    return p,m,destination,dt-wait
+end
+
+function repump_step(position,momentum,level,config,rng;stats=nothing,duration=config.time_step)
+    remaining = duration
     model = config.repumper
     while remaining > 0
         channels = model.channels[level]
@@ -188,17 +214,32 @@ function repump_step(position,momentum,level,config,rng)
         total = sum(rates)
         wait = iszero(total) ? Inf : randexp(rng)/total
         dt = min(remaining,wait)
-        position = position .+ momentum .* (dt/config.mass) .+ (gravity*dt^2/2,0.,0.)
-        momentum = momentum .+ (config.mass*gravity*dt,0.,0.)
+        position,momentum = auxiliary_drift(position,momentum,dt,config)
+        if !isnothing(stats) && level.manifold===:P2
+            stats.p2_dwell += dt
+        end
         remaining -= dt
         wait > dt && break
         event = channels[weighted_event(rates,rng)]
         if event.kind === :spontaneous
             recoil = OOTPhysics.HBAR*event.omega/C0
             momentum = momentum .- recoil .* emission_direction(rng,2rand(rng)-1)
+            if !isnothing(stats)
+                if level.manifold===:D2
+                    stats.repump_spontaneous += 1
+                    stats.repump_recoil_energy += recoil^2/(2config.mass)
+                else
+                    stats.p1_decay_recoil_energy += recoil^2/(2config.mass)
+                end
+            end
         elseif event.kind !== :loss
             recoil = (event.kind === :absorption ? 1 : -1)*OOTPhysics.HBAR*model.omega/C0
             momentum = momentum .+ recoil .* model.beam.direction
+            if !isnothing(stats)
+                stats.repump_absorption += event.kind===:absorption
+                stats.repump_stimulated += event.kind===:stimulated
+                stats.repump_recoil_energy += recoil^2/(2config.mass)
+            end
         end
         level = event.destination
         if level.manifold in (:ground,:lost) || (level.manifold === :P1 && level.two_f==3)

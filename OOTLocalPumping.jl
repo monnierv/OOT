@@ -187,9 +187,10 @@ function local_scattering_recoil(rng,lasers,excited,index,induced_count)
     return recoil .* laser_direction(laser)
 end
 
-function local_pumping_step(position,momentum,psi,config,rng; duration=config.time_step)
+function local_pumping_step(position,momentum,psi,config,rng; duration=config.time_step,stats=nothing)
     # Optical coefficients and force derivatives are frozen at the start of
     # the mechanical step; Doppler shifts are refreshed after each recoil.
+    optical_position = position
     H = local_stark_hamiltonians(position,config.trap)
     dressed = map(A -> eigen(Hermitian(A)),H)
     derivatives = config.occupied_force ? stark_derivatives(position,config.trap) : nothing
@@ -200,18 +201,25 @@ function local_pumping_step(position,momentum,psi,config,rng; duration=config.ti
     shelf_density = isnothing(config.repumper) ? nothing : zeros(ComplexF64,4,4)
     scattering = isnothing(config.auxiliary_loss) ? nothing :
         auxiliary_scattering_operator(config.auxiliary_loss,config.trap.pairs,position)
+    auxiliary_jump = isnothing(stats) ? nothing : sqrt(scattering)
+    dark = nothing
     while remaining > 0
         excited = length(psi)==4
         A = local_optical_operators(config,dressed,momentum ./ config.mass,position)
         induced = excited && config.stimulated_emission ? map(adjoint,A) : ()
-        jumps = excited ? (induced...,SPONTANEOUS_OPERATORS...) : A
+        cooling_jumps = excited ? (induced...,SPONTANEOUS_OPERATORS...) : A
+        jumps = excited && !isnothing(auxiliary_jump) ? (cooling_jumps...,auxiliary_jump) : cooling_jumps
         dt,next,index,before_jump = sample_quantum_jump(rng,H[excited ? 2 : 1],jumps,psi,remaining)
         if excited
             excited_dwell += dt
             if !isnothing(scattering)
                 rate = (real(dot(psi,scattering*psi)) + real(dot(before_jump,scattering*before_jump)))/2
-                hazard += config.auxiliary_loss.branching * max(0.0,rate) * dt
-                if !isnothing(shelf_density)
+                if isnothing(stats)
+                    hazard += config.auxiliary_loss.branching * max(0.0,rate) * dt
+                else
+                    stats.expected += max(0.,rate)*dt
+                end
+                if !isnothing(shelf_density) && isnothing(stats)
                     shelf_density .+= (dt/2) .* (psi*psi' + before_jump*before_jump')
                 end
             end
@@ -223,11 +231,30 @@ function local_pumping_step(position,momentum,psi,config,rng; duration=config.ti
         psi = next
         remaining -= dt
         iszero(index) && break
+        if index>length(cooling_jumps)
+            event = auxiliary_decay_event(rng,config.auxiliary_loss,config.trap.pairs,optical_position,before_jump)
+            stats.events += 1
+            stats.aux_recoil_energy += (sum(abs2,event.incoming_recoil)+sum(abs2,event.outgoing_recoil))/(2config.mass)
+            momentum = momentum .+ event.incoming_recoil .+ event.outgoing_recoil
+            level = event.level
+            if level.manifold===:P2
+                stats.shelved += 1
+            else
+                stats.returned += 1
+                if level.two_f==3
+                    psi = lab_spinor(3+(level.two_m+3)÷2)
+                    continue
+                end
+            end
+            dark = (level,remaining)
+            psi = ComplexF64[]
+            break
+        end
         spontaneous += excited && index>length(induced)
         stimulated += excited && index<=length(induced)
         momentum = momentum .+ local_scattering_recoil(rng,config.molasses_lasers,excited,index,length(induced))
     end
-    return position,momentum,psi,spontaneous,stimulated,excited_dwell,hazard,shelf_density
+    return position,momentum,psi,spontaneous,stimulated,excited_dwell,hazard,shelf_density,dark
 end
 
 function lindblad_generator(H,jumps)
