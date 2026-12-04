@@ -52,8 +52,10 @@ struct LaserParams
     polarization::Symbol
     axis::Int
     waist::Float64
+    propagation_axis::NTuple{3,Float64}
 
-    function LaserParams(frequency, intensity, direction, polarization; axis::Integer=1, waist::Real=Inf)
+    function LaserParams(frequency, intensity, direction, polarization; axis::Integer=1, waist::Real=Inf,
+                         propagation_axis=ntuple(i->Float64(i==axis),3))
         direction in (-1, 1) || throw(ArgumentError("beam direction must be +1 or -1"))
         isfinite(frequency) && frequency > 0 && isfinite(intensity) && intensity >= 0 ||
             throw(ArgumentError("invalid beam frequency or intensity"))
@@ -61,11 +63,14 @@ struct LaserParams
             throw(ArgumentError("molasses polarization must be :right_circular or :left_circular"))
         axis in 1:3 || throw(ArgumentError("beam axis must be 1 (x), 2 (y), or 3 (z)"))
         waist > 0 || throw(ArgumentError("cooling waist radius must be positive"))
-        return new(frequency, intensity, direction, polarization, axis, waist)
+        length(propagation_axis)==3 && all(isfinite,propagation_axis) && norm(propagation_axis)>0 ||
+            throw(ArgumentError("propagation_axis must be a finite, nonzero three-vector"))
+        return new(frequency, intensity, direction, polarization, axis, waist,
+                   Tuple(propagation_axis)./norm(propagation_axis))
     end
 end
 
-struct OpticalTrap{P,C}
+struct OpticalTrap{P,C,A}
     pairs::P
     excited::OOTPhysics.Manifold
     conservative_manifold::C
@@ -73,10 +78,12 @@ struct OpticalTrap{P,C}
     available_tensor_polarizability::Float64
     ground_scalar::Float64
     excited_scalar::Float64
+    pair_responses::A
 end
 
 struct OOTConfig{N,T,P,L,R}
     molasses_lasers::NTuple{N,LaserParams}
+    geometry::Symbol
     atom_count::Int
     mass::Float64
     initial_temperature::Float64
@@ -145,6 +152,17 @@ end
 """
     initialize_oot(; kwargs...)
 
+Use `geometry=:transverse` for the three frequency-offset auxiliary pairs,
+rotated cooling axes, and the 1478.85 nm baseline. This selects local optical
+pumping, stimulated emission, tensor shifts, and occupied-state conservative
+forces. The defaults are 12.91 mW total auxiliary power, a 10 mrad half-angle,
++120 kHz bare detuning, 100 atoms at 10 µK, and 250 ms. In `simulate`,
+transverse atoms without supplied positions load uniformly in a central sphere
+of radius 0.7 times the cell half-width. Select `geometry=:longitudinal` for
+the original mirrored geometry. Leaving `geometry` unspecified preserves the
+existing molasses-only API default.
+
+
 Build a reusable simulation configuration. All inputs are optional. Lengths are
 in m, times in s, intensities in W/m², `detuning` in Hz, `mass` in kg,
 and `initial_temperature` in K.
@@ -200,31 +218,33 @@ Set `metastable_repumping=true` to retain those atoms while a 496.83 nm
 `RepumpBeam` drives explicit hyperfine and magnetic-sublevel jumps.
 """
 function initialize_oot(;
-    atom_count::Integer=100,
+    geometry::Union{Nothing,Symbol}=nothing,
+    atom_count::Integer=geometry===:transverse ? 100 : 10,
     mass::Real=default_mass,
-    initial_temperature::Real=mass * 0.25^2 / k_B,
+    initial_temperature::Real=geometry===:transverse ? 10e-6 : mass * 0.25^2 / k_B,
     initial_spread::Real=0.002,
     time_step::Real=1e-5,
-    total_steps::Integer=100_000,
+    total_steps::Integer=geometry===:transverse ? 25_000 : 100_000,
     record_interval::Integer=10,
     escape_distance::Real=0.01,
     auxiliary_waist_cutoff::Bool=true,
-    detuning::Real=-120e3,
+    detuning::Real=geometry===:transverse ? TRANSVERSE_DETUNING : -120e3,
     beam_intensity::Real=OOTPhysics.DEFAULT_COOLING_SATURATION*cooling_saturation_intensity,
     beam_waist::Real=OOTPhysics.DEFAULT_COOLING_WAIST,
     gravity::Real=0.0,
     lasers=nothing,
-    optical_trap::Bool=false,
+    optical_trap::Bool=!isnothing(geometry),
     auxiliary_pairs=nothing,
     auxiliary_wavelength::Union{Nothing,Real}=nothing,
+    auxiliary_power::Real=TRANSVERSE_POWER,
     auxiliary_half_angle::Union{Nothing,Real}=nothing,
     excited_manifold::Union{Nothing,OOTPhysics.Manifold}=nothing,
-    conservative_force::Symbol=:off,
+    conservative_force::Symbol=geometry===:transverse ? :occupied : :off,
     tensor_polarizability::Union{Nothing,Real}=nothing,
-    tensor_enabled::Bool=false,
-    optical_pumping::Bool=false,
+    tensor_enabled::Bool=geometry===:transverse,
+    optical_pumping::Bool=geometry===:transverse,
     pumping_basis::Symbol=:local,
-    stimulated_emission::Bool=false,
+    stimulated_emission::Bool=geometry===:transverse,
     auxiliary_scattering_loss::Bool=false,
     metastable_repumping::Bool=false,
     repump_beam=nothing,
@@ -241,8 +261,30 @@ function initialize_oot(;
     end
     isfinite(gravity) || throw(ArgumentError("gravity must be finite"))
 
+    geometry in (nothing,:longitudinal,:transverse) ||
+        throw(ArgumentError("geometry must be :transverse or :longitudinal"))
+    transverse = geometry===:transverse
+    pair_responses = nothing
+    if transverse
+        optical_trap && optical_pumping && pumping_basis===:local ||
+            throw(ArgumentError("the transverse geometry requires the trap and local optical pumping"))
+        all(isnothing,(auxiliary_pairs,excited_manifold,tensor_polarizability)) &&
+            iszero(ground_scalar_polarizability) && iszero(excited_scalar_polarizability) ||
+            throw(ArgumentError("the transverse geometry derives its Stark responses per auxiliary pair"))
+        lambda = something(auxiliary_wavelength,TRANSVERSE_WAVELENGTH)
+        angle = something(auxiliary_half_angle,TRANSVERSE_HALF_ANGLE)
+        0<angle<=π/2 || throw(ArgumentError("the transverse half-angle must be in (0, π/2]"))
+        trap_pairs,pair_responses = transverse_setup(lambda,angle,auxiliary_power)
+        template = OOTPhysics.DEFAULT_EXCITED
+        alpha = PolarizabilityExplorer.polarizabilities(COOLING_VECTOR_TENSOR_MODEL,lambda*1e9)
+        excited_manifold = OOTPhysics.Manifold(;alpha_v=alpha.vector,template.gF,template.F,template.mF,template.axis)
+        available_tensor = alpha.tensor
+        tensor_value = tensor_enabled ? alpha.tensor : 0.0
+    end
+
     beams = if isnothing(lasers)
-        default_lasers(detuning, beam_intensity, beam_waist)
+        transverse ? transverse_lasers(trap_pairs,pair_responses,detuning,beam_intensity,beam_waist) :
+                     default_lasers(detuning, beam_intensity, beam_waist)
     else
         supplied = Tuple(lasers)
         !isempty(supplied) && all(laser -> laser isa LaserParams, supplied) ||
@@ -257,11 +299,11 @@ function initialize_oot(;
         throw(ArgumentError("conservative_force must be :off, :ground, :excited, or :occupied"))
     optical_trap || conservative_force === :off ||
         throw(ArgumentError("conservative_force requires optical_trap=true"))
-    if optical_trap
+    if optical_trap && !transverse
         trap_pairs, excited_manifold, tensor_value, available_tensor =
             auxiliary_setup(auxiliary_pairs,auxiliary_wavelength,auxiliary_half_angle,
                             excited_manifold,tensor_polarizability,tensor_enabled)
-    else
+    elseif !optical_trap
         tensor_value = something(tensor_polarizability,0.0)
         tensor_enabled && throw(ArgumentError("tensor_enabled requires optical_trap=true"))
     end
@@ -274,6 +316,10 @@ function initialize_oot(;
     all(isfinite,scalar_values) || throw(ArgumentError("scalar polarizabilities must be finite"))
     if !all(iszero,scalar_values) && !(optical_pumping && optical_trap && pumping_basis === :local)
         throw(ArgumentError("scalar polarizability requires local optical pumping with the trap enabled"))
+    end
+    if !(optical_pumping && pumping_basis===:local) &&
+       any(l->l.propagation_axis!=ntuple(i->Float64(i==l.axis),3),beams)
+        throw(ArgumentError("rotated cooling beams require local optical pumping"))
     end
     if optical_pumping
         pumping_basis === :fixed_x && !iszero(tensor_value) &&
@@ -288,7 +334,7 @@ function initialize_oot(;
     trap = if optical_trap
         manifold = conservative_force === :ground ? OOTPhysics.DEFAULT_GROUND :
                    conservative_force === :excited ? excited_manifold : nothing
-        OpticalTrap(trap_pairs, excited_manifold, manifold, tensor_value, available_tensor, scalar_values...)
+        OpticalTrap(trap_pairs, excited_manifold, manifold, tensor_value, available_tensor, scalar_values..., pair_responses)
     else
         isnothing(auxiliary_pairs) || throw(ArgumentError("auxiliary_pairs requires optical_trap=true"))
         nothing
@@ -312,7 +358,7 @@ function initialize_oot(;
     else
         Inf
     end
-    return OOTConfig(beams, Int(atom_count), Float64(mass), Float64(initial_temperature),
+    return OOTConfig(beams,something(geometry,:longitudinal), Int(atom_count), Float64(mass), Float64(initial_temperature),
                      Float64(initial_spread), Float64(time_step), Int(total_steps),
                      Int(record_interval), Float64(escape_distance), waist_limit, Float64(gravity), trap,
                      pumping, conservative_force === :occupied, stimulated_emission, auxiliary_loss, repumper)
@@ -326,10 +372,12 @@ end
 
 trap_field(position, ::Nothing) = (0.0, 0.0, 0.0)
 
-function trap_field(position, trap)
-    point = OOTPhysics.evaluate(trap.pairs, OOTPhysics.DEFAULT_GROUND, trap.excited, position...)
-    return point.excited.field
+function trap_observables(position,trap)
+    return OOTPhysics.evaluate(trap.pairs,OOTPhysics.DEFAULT_GROUND,trap.excited,position...;
+                               pair_responses=trap.pair_responses)
 end
+
+trap_field(position,trap) = trap_observables(position,trap).excited.field
 
 has_conservative_force(::Nothing) = false
 has_conservative_force(trap::OpticalTrap) = !isnothing(trap.conservative_manifold) &&
@@ -344,8 +392,9 @@ end
 zeeman_projection(field, ::Nothing, axis) = 0.0
 zeeman_projection(field, trap, axis) = trap.excited.gF * OOTPhysics.MU_B / OOTPhysics.HBAR * field[axis]
 
+laser_direction(laser) = laser.direction .* laser.propagation_axis
 beam_envelope(laser,position) = OOTPhysics.cooling_envelope(
-    position[mod1(laser.axis+1,3)]^2+position[mod1(laser.axis+2,3)]^2,laser.waist)
+    sum(abs2,position .- dot(laser.propagation_axis,position).*laser.propagation_axis),laser.waist)
 
 function trap_saturation(laser, velocity, field, trap, position)
     k = 2π * laser.frequency / C0
@@ -536,6 +585,7 @@ function pumping_step(position, momentum, state, config, rng, counts=nothing)
 end
 
 include("OOTLocalPumping.jl")
+include("OOTTransverse.jl")
 include("OOTAuxiliaryLoss.jl")
 include("OOTRepumping.jl")
 
@@ -657,6 +707,9 @@ function cloud_summary(positions, momenta, mass)
             kinetic_temperature=mean(temperature_xyz))
 end
 
+well_half_width(config) = isnothing(config.trap) ? Inf :
+    minimum(p->auxiliary_beam(p).wavelength/(4sin(auxiliary_beam(p).half_angle)),config.trap.pairs)
+
 outside_escape_bounds(position, config) =
     maximum(abs,position) > config.escape_half_width || norm(position) > config.escape_distance
 
@@ -680,12 +733,19 @@ mF outside the 556 nm cycle. `loss_times` is Inf for atoms without permanent los
 and `excited_dwell` records cumulative ³P₁ residence in local pumping.
 Pass a seeded RNG for reproducible runs. Supply one finite (x, y, z) position
 per atom via `initial_positions` to override the initial Gaussian cloud. A positive
-`yield_interval` lets other tasks run after that many time steps.
+`yield_interval` lets other tasks run after that many time steps. Set
+`parallel=true` to partition atoms across Julia threads with independent RNG
+streams; the stream partition depends on the thread count.
 """
 function simulate(config=initialize_oot(); rng::AbstractRNG=Random.default_rng(),
-                  initial_positions=nothing, yield_interval::Integer=0)
+                  initial_positions=nothing, yield_interval::Integer=0, parallel::Bool=false)
+    if parallel && Threads.nthreads()>1 && config.atom_count>1
+        return simulate_batches(config,rng,initial_positions,yield_interval)
+    end
     atoms = 1:config.atom_count
-    positions = if isnothing(initial_positions)
+    positions = if isnothing(initial_positions) && config.geometry===:transverse
+        central_load_positions(rng,config.atom_count,0.7*well_half_width(config))
+    elseif isnothing(initial_positions)
         [ntuple(_ -> config.initial_spread * randn(rng), 3) for _ in atoms]
     else
         supplied = collect(initial_positions)
@@ -701,6 +761,7 @@ function simulate(config=initialize_oot(); rng::AbstractRNG=Random.default_rng()
     local_states = config.pumping isa LocalPumping
     spinors = local_states ? lab_spinor.(states) : nothing
     emission_counts = isnothing(config.pumping) ? nothing : zeros(Int,2,config.atom_count)
+    absorption_counts = local_states ? zeros(Int,config.atom_count) : nothing
     population_history = local_states ? [[spin_populations(psi)] for psi in spinors] : nothing
     escaped = BitVector([outside_escape_bounds(position,config) for position in positions])
     lost = falses(config.atom_count)
@@ -712,6 +773,9 @@ function simulate(config=initialize_oot(); rng::AbstractRNG=Random.default_rng()
     repumping_times = [Float64[] for _ in atoms]
     repumping_delays = [Float64[] for _ in atoms]
     excited_dwell = zeros(config.atom_count)
+    active_steps = zeros(Int,config.atom_count)
+    half_width = well_half_width(config)
+    sustained_containment = BitVector([maximum(abs,p)<=half_width for p in positions])
     initial = cloud_summary(positions, momenta, config.mass)
     trajectories = [[position] for position in positions]
     momentum_history = [[momentum] for momentum in momenta]
@@ -722,6 +786,7 @@ function simulate(config=initialize_oot(); rng::AbstractRNG=Random.default_rng()
         all(escaped .| lost) && break
         for j in atoms
             (escaped[j] || lost[j]) && continue
+            active_steps[j] += 1
             if local_states
                 p,m = positions[j],momenta[j]
                 start_position = p
@@ -747,8 +812,10 @@ function simulate(config=initialize_oot(); rng::AbstractRNG=Random.default_rng()
                 end
                 if remaining > 0 && !lost[j] && isnothing(repump_states[j])
                     start_position = p
+                    was_excited = length(spinors[j])==4
                     p,m,spinors[j],spontaneous,stimulated,dwell,hazard,density =
                         local_pumping_step(p,m,spinors[j],config,rng; duration=remaining)
+                    absorption_counts[j] += spontaneous+stimulated+(length(spinors[j])==4)-was_excited
                     emission_counts[1,j] += spontaneous
                     emission_counts[2,j] += stimulated
                     excited_dwell[j] += dwell
@@ -774,6 +841,7 @@ function simulate(config=initialize_oot(); rng::AbstractRNG=Random.default_rng()
             else
                 positions[j],momenta[j],states[j] = step(positions[j],momenta[j],states[j],config,rng)
             end
+            sustained_containment[j] &= maximum(abs,positions[j])<=half_width
             escaped[j] = !lost[j] && outside_escape_bounds(positions[j],config)
             if i % config.record_interval == 0 || escaped[j] || lost[j] || i == config.total_steps
                 push!(times[j], i * config.time_step)
@@ -795,9 +863,119 @@ function simulate(config=initialize_oot(); rng::AbstractRNG=Random.default_rng()
     return (; config, times, trajectories, momentum_history, state_history,
             positions, momenta, states, escaped, lost, loss_times, auxiliary_loss_hazard, excited_dwell,
             shelving_times, repumping_times, repumping_delays, repump_states, repump_state_history,
-            initial, final, spinors, population_history, emission_counts,
+            initial, final, spinors, population_history, emission_counts, absorption_counts, active_steps,
+            sustained_containment=sustained_containment .& .!escaped .& .!lost,
+            endpoint_containment=BitVector([maximum(abs,p)<=half_width for p in positions]) .& .!escaped .& .!lost,
             duration=config.total_steps * config.time_step,
             retained_fraction=count(!, escaped .| lost) / config.atom_count)
+end
+
+# The atoms are independent. Partitioning by atom avoids a scheduling barrier
+# at every timestep and keeps each batch on a private random stream.
+function simulate_batches(config,rng,initial_positions,yield_interval)
+    n = config.atom_count
+    batches = min(n,Threads.nthreads())
+    atom_ranges = [((i-1)*n÷batches+1):(i*n÷batches) for i in 1:batches]
+    positions = isnothing(initial_positions) ? nothing : collect(initial_positions)
+    isnothing(positions) || length(positions)==n ||
+        throw(ArgumentError("initial_positions must contain one position per atom"))
+    seeds = rand(rng,UInt64,batches)
+    results = Vector{NamedTuple}(undef,batches)
+    Threads.@threads for i in eachindex(atom_ranges)
+        indices = atom_ranges[i]
+        batch_fields = ntuple(j->fieldname(typeof(config),j)===:atom_count ? length(indices) : getfield(config,j),
+                              fieldcount(typeof(config)))
+        batch = OOTConfig(batch_fields...)
+        batch_positions = isnothing(positions) ? nothing : positions[indices]
+        results[i] = simulate(batch;rng=Random.Xoshiro(seeds[i]),initial_positions=batch_positions,yield_interval)
+    end
+    # All non-summary fields are grouped by atom, including optional histories
+    # and the event-count matrix with one column per atom.
+    keys_to_merge = filter(k->k ∉ (:config,:initial,:final,:duration,:retained_fraction),keys(first(results)))
+    fields = map(keys_to_merge) do key
+        parts = map(r->r[key],results)
+        isnothing(first(parts)) ? nothing : key===:emission_counts ? reduce(hcat,parts) : reduce(vcat,parts)
+    end
+    cloud = NamedTuple{keys_to_merge}(fields)
+    initial = cloud_summary(first.(cloud.trajectories),first.(cloud.momentum_history),config.mass)
+    final = cloud_summary(cloud.positions,cloud.momenta,config.mass)
+    return (;config,initial,final,cloud...,duration=config.total_steps*config.time_step,
+            retained_fraction=count(!,cloud.escaped .| cloud.lost)/n)
+end
+
+function containment_summary(result)
+    sustained = findall(result.sustained_containment)
+    endpoint = findall(result.endpoint_containment)
+    n = result.config.atom_count
+    summary(indices) = isempty(indices) ? nothing :
+        cloud_summary(result.positions[indices],result.momenta[indices],result.config.mass)
+    exposure = sum(result.active_steps)*result.config.time_step
+    counts = isnothing(result.emission_counts) ? nothing : sum(result.emission_counts;dims=2)
+    return (; n, sustained=length(sustained), endpoint=length(endpoint),
+            sustained_cloud=summary(sustained),endpoint_cloud=summary(endpoint),whole_cloud=result.final,
+            excited_fraction=exposure>0 ? sum(result.excited_dwell)/exposure : NaN,
+            absorption_rate=exposure==0 || isnothing(counts) ? NaN :
+                (hasproperty(result,:absorption_counts) && !isnothing(result.absorption_counts) ?
+                 sum(result.absorption_counts) : sum(counts)+count(>(2),result.states))/exposure,
+            stimulated_rate=isnothing(counts) || exposure==0 ? NaN : counts[2]/exposure,
+            spontaneous_rate=isnothing(counts) || exposure==0 ? NaN : counts[1]/exposure)
+end
+
+"""Summarize central and neighboring stable cells and principal-axis cloud statistics."""
+function transverse_confinement(result,stable_positions,axes;neighbor_hold=0.05)
+    config = result.config
+    periods = ntuple(3) do axis
+        p = only(filter(p->!iszero(p.grating[axis]),config.trap.pairs))
+        p.beam.wavelength/(2sin(p.beam.half_angle))
+    end
+    cell(position) = ntuple(i->round(Int,position[i]/periods[i]),3)
+    sites = Dict(cell(position)=>position for position in stable_positions)
+    neighbors = Set(filter(c->c!=(0,0,0),collect(keys(sites))))
+    retained = findall(.!result.escaped .& .!result.lost)
+    central_end = findall(result.endpoint_containment)
+    neighbor_end = filter(i->cell(result.positions[i]) in neighbors,retained)
+    neighbor_sustained = filter(neighbor_end) do i
+        target = cell(result.positions[i])
+        first_frame = max(1,searchsortedlast(result.times[i],result.duration-neighbor_hold))
+        all(p->cell(p)==target,@view(result.trajectories[i][first_frame:end]))
+    end
+    visited = count(path->any(p->cell(p) in neighbors,path),result.trajectories)
+    function principal(positions,momenta)
+        isempty(positions) && return nothing
+        rms = ntuple(3) do i
+            sqrt(mean(p->abs2(dot(view(axes,:,i),p)),positions))
+        end
+        temperature = ntuple(3) do i
+            velocity = [dot(view(axes,:,i),p)/config.mass for p in momenta]
+            length(velocity)>1 ? config.mass/k_B*var(velocity;corrected=false) : NaN
+        end
+        return (;temperature,rms,n=length(positions))
+    end
+    return (;central_sustained=count(result.sustained_containment),central_endpoint=count(result.endpoint_containment),
+            neighbor_endpoint=length(neighbor_end),neighbor_sustained=length(neighbor_sustained),
+            neighbor_visited=visited,escaped=count(result.escaped),n=config.atom_count,
+            initial=principal(first.(result.trajectories),first.(result.momentum_history)),
+            central_cloud=principal(result.positions[central_end],result.momenta[central_end]),
+            neighbor_cloud=principal([result.positions[i].-sites[cell(result.positions[i])] for i in neighbor_end],
+                                     result.momenta[neighbor_end]),
+            last_states=principal(result.positions,result.momenta))
+end
+
+function report_containment(result)
+    s = containment_summary(result)
+    @printf("Central containment: sustained %d/%d · endpoint %d/%d\n",s.sustained,s.n,s.endpoint,s.n)
+    for (label,cloud) in (("Sustained",s.sustained_cloud),("Endpoint",s.endpoint_cloud))
+        isnothing(cloud) && continue
+        @printf("%s: T %.3g µK · RMS radius %.3g µm\n",label,
+                1e6cloud.kinetic_temperature,1e6cloud.rms_position)
+    end
+    if s.endpoint==0
+        @printf("Last recorded states: T %.3g µK · RMS radius %.3g µm\n",
+                1e6s.whole_cloud.kinetic_temperature,1e6s.whole_cloud.rms_position)
+    end
+    @printf("Excited: %.3g%% · absorption %.3g/s · stimulated %.3g/s · spontaneous %.3g/s per active atom\n",
+            100s.excited_fraction,s.absorption_rate,s.stimulated_rate,s.spontaneous_rate)
+    return s
 end
 
 """Plot the three independent position traces. Optional well boundary is in metres."""
@@ -827,40 +1005,55 @@ function plot_trajectories(result; well_half_width=nothing)
     return figure
 end
 
+# The third coordinate remains in the results. The transverse display uses
+# the orthogonal projection onto w = 0 in the grating basis.
+grating_coordinates(p) = (p[1],(p[2]+p[3])/sqrt(2),(p[3]-p[2])/sqrt(2))
+
 function update_trajectory_plot!(plot, result)
-    (; paths, endpoints, endpoint_markers, axis) = plot
+    (; paths, endpoints, endpoint_markers, axis, plane) = plot
     for (i, trajectory) in enumerate(result.trajectories)
-        points = [Point3f((1e6 .* position)...) for position in trajectory]
+        points = if plane
+            [Point2f((1e6 .* grating_coordinates(p)[1:2])...) for p in trajectory]
+        else
+            [Point3f((1e6 .* p)...) for p in trajectory]
+        end
         paths[i][] = points
         endpoint_markers[i][] = result.lost[i] ? :diamond : :circle
         endpoints[i][] = points[end:end]
     end
-    # Fit paths with symmetric bounds so the origin is the initial camera target.
-    radii = ntuple(i -> max(1.0, 1.05 * maximum(abs(p[i]) for path in paths for p in path[])), 3)
+    dimensions = plane ? 2 : 3
+    radii = ntuple(i -> max(1.0, 1.05 * maximum(abs(p[i]) for path in paths for p in path[])), dimensions)
     limits!(axis, map(r -> (-r,r),radii)...)
 end
 
-function trajectory_axis(layout, count; positions_only=Observable(false), replaying=Observable(false))
-    axis = Axis3(layout; xlabel="x (µm)", ylabel="y (µm)", zlabel="z (µm)",
-                 title="$count atom trajectories", aspect=:data, zoommode=:center)
-    # Re-anchor to the central site on scroll, including after a pan or limit reset.
-    scroll_zoom = Makie.ScrollZoom(0.05, NaN)
-    deregister_interaction!(axis, :scrollzoom)
-    register_interaction!(axis, :trap_center_zoom) do event, ax
-        event isa Makie.ScrollEvent && !iszero(event.y) || return Makie.Consume(false)
-        bounds = ax.targetlimits[]
-        width = maximum(bounds) - minimum(bounds)
-        ax.targetlimits[] = Makie.Rect3f(-width/2,width)
-        return Makie.process_interaction(scroll_zoom,event,ax)
+function trajectory_axis(layout, count; positions_only=Observable(false), replaying=Observable(false), plane=false)
+    axis = if plane
+        Axis(layout; xlabel="u = x (µm)",ylabel="v = (y + z) / √2 (µm)",
+             title="$count atom trajectories projected along w = (z − y) / √2",aspect=DataAspect())
+    else
+        axis3 = Axis3(layout; xlabel="x (µm)", ylabel="y (µm)", zlabel="z (µm)",
+                      title="$count atom trajectories", aspect=:data, zoommode=:center)
+        # Re-anchor the 3D view to the central site on scroll.
+        scroll_zoom = Makie.ScrollZoom(0.05, NaN)
+        deregister_interaction!(axis3, :scrollzoom)
+        register_interaction!(axis3, :trap_center_zoom) do event, ax
+            event isa Makie.ScrollEvent && !iszero(event.y) || return Makie.Consume(false)
+            bounds = ax.targetlimits[]
+            width = maximum(bounds) - minimum(bounds)
+            ax.targetlimits[] = Makie.Rect3f(-width/2,width)
+            return Makie.process_interaction(scroll_zoom,event,ax)
+        end
+        axis3
     end
     show_paths = lift((positions,playing) -> !positions && !playing, positions_only,replaying)
     show_starts = lift((positions,playing) -> positions && !playing, positions_only,replaying)
     show_endpoints = lift(!, replaying)
     palette = Makie.wong_colors()
-    paths = [Observable(Point3f[]) for _ in 1:count]
-    endpoints = [Observable(Point3f[]) for _ in 1:count]
+    point_type = plane ? Point2f : Point3f
+    paths = [Observable(point_type[]) for _ in 1:count]
+    endpoints = [Observable(point_type[]) for _ in 1:count]
     endpoint_markers = [Observable(:circle) for _ in 1:count]
-    replay_points = [Observable(Point3f[]) for _ in 1:count]
+    replay_points = [Observable(point_type[]) for _ in 1:count]
     for i in 1:count
         color = palette[mod1(i, length(palette))]
         lines!(axis, paths[i]; color, linewidth=1.5, visible=show_paths)
@@ -869,7 +1062,7 @@ function trajectory_axis(layout, count; positions_only=Observable(false), replay
         scatter!(axis, endpoints[i]; color, marker=endpoint_markers[i], markersize=9, visible=show_endpoints)
         scatter!(axis, replay_points[i]; color, markersize=8, visible=replaying)
     end
-    return (; paths, endpoints, endpoint_markers, replay_points, axis)
+    return (; paths, endpoints, endpoint_markers, replay_points, axis,plane)
 end
 
 """Plot atom paths in three dimensions, in micrometres."""
@@ -948,8 +1141,8 @@ function plot_populations(result)
     return figure
 end
 
-function trajectory_viewer(; total_steps=25_000, show_populations=display, gravity=0.0)
-    count = 20
+function trajectory_viewer(; total_steps=25_000, show_populations=display, show_field=nothing, report_sites=identity, gravity=0.0, atom_count=100)
+    count = atom_count
     figure = Figure(size=(1080, 850))
     controls = GridLayout(figure[1, 1])
     display_controls = GridLayout(controls[2, 1:10]; tellwidth=false)
@@ -959,13 +1152,37 @@ function trajectory_viewer(; total_steps=25_000, show_populations=display, gravi
     replay_label = lift(active -> active ? "Stop replay" : "Replay", replaying)
     replay = Button(display_controls[1, 3]; label=replay_label)
     replay_time = Label(display_controls[1, 4], ""; width=110)
-    plot = trajectory_axis(figure[2, 1], count; positions_only=positions_only.active, replaying)
+    cartesian_plot = trajectory_axis(figure[2,1],count;positions_only=positions_only.active,replaying)
+    plane_plot = trajectory_axis(figure[2,1],count;positions_only=positions_only.active,replaying,plane=true)
+    plot = Ref{NamedTuple}(cartesian_plot)
+    plane_plot.axis.blockscene.visible[] = false
     latest_result = Ref{Union{Nothing,NamedTuple}}(nothing)
     replay_generation = Ref(0)
     angle = Observable(first(OOTPhysics.DEFAULT_PAIRS).half_angle)
     running = Ref(false)
     angle_label = lift(x -> "θᵦ $(round(1e3x; sigdigits=4)) mrad", angle)
-    status = Label(figure[3, 1], ""; tellwidth=false)
+    status = Label(figure[3, 1], "Choose Transverse or Longitudinal, then press Run."; tellwidth=false)
+    geometry = Menu(display_controls[4,2];options=[("Choose geometry",:unselected),
+                    ("Transverse",:transverse),("Longitudinal",:longitudinal)],default="Choose geometry")
+    Label(display_controls[4,1],"Polarizing beams")
+    field_button = isnothing(show_field) ? nothing :
+        Button(display_controls[4,3:5];label="Fictitious field (xz)")
+    if !isnothing(field_button)
+        on(field_button.clicks) do _
+            mode = geometry.selection[]
+            if mode===:unselected
+                status.text[] = "Choose Transverse or Longitudinal to view its field."
+                return
+            end
+            try
+                lambda = 1e-9*parse(Float64,wavelength.displayed_string[])
+                config = initialize_oot(;geometry=mode,auxiliary_wavelength=lambda,auxiliary_half_angle=angle[])
+                show_field(config)
+            catch err
+                status.text[] = sprint(showerror,err)
+            end
+        end
+    end
     angle_down = Button(controls[1, 1]; label="−")
     Label(controls[1, 2], angle_label; width=145)
     angle_up = Button(controls[1, 3]; label="+")
@@ -977,7 +1194,7 @@ function trajectory_viewer(; total_steps=25_000, show_populations=display, gravi
                                  ("Fixed excited state", :excited), ("Occupied state", :occupied)], default="Stark force off")
     tensor = Toggle(controls[1, 8]; active=false)
     Label(controls[1, 9], "Tensor")
-    reload = Button(controls[1, 10]; label="Reload")
+    reload = Button(controls[1, 10]; label="Run / Reload")
     pumping = Toggle(display_controls[1, 5]; active=false)
     Label(display_controls[1, 6], "Optical pumping")
     populations = Button(display_controls[1, 7]; label="Populations")
@@ -1040,13 +1257,14 @@ function trajectory_viewer(; total_steps=25_000, show_populations=display, gravi
         end
         result = latest_result[]
         (running[] || isnothing(result)) && return
+        current_plot = plot[]
         times = result.times
         duration = maximum(last, times)
         iszero(duration) && return
         replay_generation[] += 1
         generation = replay_generation[]
         for i in eachindex(times)
-            plot.replay_points[i][] = [first(plot.paths[i][])]
+            current_plot.replay_points[i][] = [first(current_plot.paths[i][])]
         end
         replaying[] = true
         @async begin
@@ -1056,7 +1274,7 @@ function trajectory_viewer(; total_steps=25_000, show_populations=display, gravi
                 t = fraction * duration
                 for i in eachindex(times)
                     frame = searchsortedlast(times[i],t)
-                    plot.replay_points[i][] = [plot.paths[i][][frame]]
+                    current_plot.replay_points[i][] = [current_plot.paths[i][][frame]]
                 end
                 replay_time.text[] = "$(round(t; digits=3)) s"
                 fraction == 1 && break
@@ -1066,8 +1284,27 @@ function trajectory_viewer(; total_steps=25_000, show_populations=display, gravi
         end
     end
 
+    on(geometry.selection) do g
+        (running[] || g===:unselected) && return
+        transverse = g===:transverse
+        nm = transverse ? string(round(1e9*TRANSVERSE_WAVELENGTH;digits=3)) : "1479.7"
+        wavelength.stored_string[] = nm
+        wavelength.displayed_string[] = nm
+        angle[] = TRANSVERSE_HALF_ANGLE
+        pumping.active[] = transverse
+        tensor.active[] = transverse
+        conservative.i_selected[] = transverse ? 4 : 1
+        auxiliary_loss.active[] = false
+        repumping.active[] = false
+        status.text[] = "Press Run to simulate $(transverse ? "Transverse" : "Longitudinal")."
+    end
     on(reload.clicks) do _
         running[] && return
+        mode = geometry.selection[]
+        if mode===:unselected
+            status.text[] = "Choose Transverse or Longitudinal before running."
+            return
+        end
         stop_replay()
         running[] = true
         status.text[] = "Simulating atom trajectories…"
@@ -1090,7 +1327,8 @@ function trajectory_viewer(; total_steps=25_000, show_populations=display, gravi
             else
                 nothing
             end
-            config = initialize_oot(; atom_count=count, optical_trap=true, auxiliary_wavelength,
+            config = initialize_oot(; geometry=mode, atom_count=count, auxiliary_wavelength,
+                                    stimulated_emission=mode===:transverse,
                                     auxiliary_half_angle=half_angle, initial_temperature=10e-6,
                                     conservative_force, tensor_enabled, optical_pumping, auxiliary_scattering_loss, metastable_repumping, repump_beam, gravity=run_gravity, total_steps, record_interval=5)
             polarizabilities_label.text[] = @sprintf("αᵥ = %+.4g SI   ·   αₜ = %+.4g SI%s",
@@ -1099,13 +1337,17 @@ function trajectory_viewer(; total_steps=25_000, show_populations=display, gravi
             well_half_width = auxiliary_wavelength / (4sin(half_angle))
             rng = Random.default_rng()
             initial_positions = central_load_positions(rng, count, 0.7 * well_half_width)
-            result = simulate(config; rng, initial_positions, yield_interval=100)
-            update_trajectory_plot!(plot, result)
-            latest_result[] = result
-            trapped = findall(eachindex(result.trajectories)) do j
-                !result.escaped[j] && !result.lost[j] &&
-                    all(p -> all(x -> abs(x) <= well_half_width, p), result.trajectories[j])
+            result = simulate(config; rng, initial_positions, yield_interval=100, parallel=true)
+            if mode===:transverse
+                report_containment(result)
+                report_sites(result)
             end
+            plot[] = mode===:transverse ? plane_plot : cartesian_plot
+            cartesian_plot.axis.blockscene.visible[] = mode!==:transverse
+            plane_plot.axis.blockscene.visible[] = mode===:transverse
+            update_trajectory_plot!(plot[], result)
+            latest_result[] = result
+            trapped = findall(result.sustained_containment)
             trapped_summary = isempty(trapped) ? nothing :
                 cloud_summary(result.positions[trapped], result.momenta[trapped], config.mass)
             temperature = isnothing(trapped_summary) ? "N/A (no trapped atoms)" :
@@ -1113,7 +1355,7 @@ function trajectory_viewer(; total_steps=25_000, show_populations=display, gravi
             rms_position = @sprintf("%#.3g µm", 1e6 * result.final.closest_half_rms_position)
             average_position = isnothing(trapped_summary) ? "N/A (no trapped atoms)" :
                 @sprintf("(%+#.3g, %+#.3g, %+#.3g) µm", (1e6 .* trapped_summary.mean_position)...)
-            status.text[] = "$(length(trapped)) / $count stayed in the central well · $(result.duration) s · Final trapped T = $temperature · Closest-half RMS radius = $rms_position"
+            status.text[] = "$(length(trapped)) / $count sustained · $(Base.count(result.endpoint_containment)) / $count at endpoint · $(result.duration) s · Trapped T = $temperature · Closest-half RMS radius = $rms_position"
             iszero(run_gravity) || (status.text[] *= " · Gravity on")
             if auxiliary_scattering_loss
                 losses = Base.count(result.lost)
@@ -1134,7 +1376,7 @@ function trajectory_viewer(; total_steps=25_000, show_populations=display, gravi
             running[] = false
         end
     end
-    return (; figure, reload, angle_down, angle_up, angle, wavelength, polarizabilities_label, conservative, tensor, pumping, auxiliary_loss, repumping, gravity_toggle, repump_settings, repump_direction, repump_polarization, populations, positions_only, replay, replaying, replay_time, status, plot, running)
+    return (; figure, geometry, field_button, reload, angle_down, angle_up, angle, wavelength, polarizabilities_label, conservative, tensor, pumping, auxiliary_loss, repumping, gravity_toggle, repump_settings, repump_direction, repump_polarization, populations, positions_only, replay, replaying, replay_time, status, plot=cartesian_plot, active_plot=plot, plane_plot, running)
 end
 
 function endpoint_legend(layout)
@@ -1167,7 +1409,21 @@ end
 
 end # module OOT
 
-if abspath(PROGRAM_FILE) == (@__FILE__)
+if abspath(PROGRAM_FILE) == (@__FILE__) && !isempty(ARGS)
+    length(ARGS) in (2,3) && ARGS[1]=="--geometry" ||
+        error("usage: julia OOT.jl --geometry transverse|longitudinal [seed]")
+    geometry = Symbol(lowercase(ARGS[2]))
+    import Random
+    rng = length(ARGS)==3 ? Random.Xoshiro(parse(Int,ARGS[3])) : Random.default_rng()
+    config = OOT.initialize_oot(;geometry,initial_temperature=10e-6,total_steps=25_000)
+    positions = OOT.central_load_positions(rng,config.atom_count,0.7*OOT.well_half_width(config))
+    result = OOT.simulate(config;rng,initial_positions=positions,parallel=true)
+    OOT.report_containment(result)
+    if geometry===:transverse
+        include("OOT2DVisualizer.jl")
+        OOT2DVisualizer.report_transverse_trajectories(result)
+    end
+elseif abspath(PROGRAM_FILE) == (@__FILE__)
     import GLMakie
 
     GLMakie.activate!()
@@ -1180,8 +1436,19 @@ if abspath(PROGRAM_FILE) == (@__FILE__)
         end
         display(screen,figure)
     end
-    viewer = OOT.trajectory_viewer(; show_populations=show_population_window)
+    include("OOT2DVisualizer.jl")
+    field_screen = Ref{Union{Nothing,GLMakie.Screen}}(nothing)
+    function show_field_window(config)
+        preview = OOT2DVisualizer.plot_trap_field(config)
+        screen = field_screen[]
+        if isnothing(screen) || !isopen(screen)
+            screen = GLMakie.Screen(;title="OOT fictitious magnetic field")
+            field_screen[] = screen
+        end
+        display(screen,preview.fig)
+    end
+    viewer = OOT.trajectory_viewer(; show_populations=show_population_window,show_field=show_field_window,
+                                   report_sites=OOT2DVisualizer.report_transverse_trajectories)
     screen = display(GLMakie.Screen(; title="OOT atom trajectories"), viewer.figure)
-    viewer.reload.clicks[] = 1
     wait(screen)
 end

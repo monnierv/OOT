@@ -124,6 +124,24 @@ function mirrored_pairs(pairs=DEFAULT_PAIRS; active_pairs=(1,2,3), y_half_angle=
     end))
 end
 
+const TRANSVERSE_AXES = ((1.,0.,0.),(0.,1.,0.),(0.,0.,1.))
+const TRANSVERSE_BISECTORS = ((0.,1.,1.),(1.,0.,1.),(1.,1.,0.))
+const PAIR_OFFSETS_HZ = (80e6,100e6,120e6)
+const COOLING_AXES_3D = ((1.,1.,1.),(1.,-1.,0.),(1.,1.,-2.))
+
+function transverse_pairs(sources=DEFAULT_PAIRS;active_pairs=(1,2,3),y_half_angle=0.01,half_angle=nothing,power_scale=1.0,wavelength=nothing)
+    # The original UI's slots are x, z, y.
+    return map(active_pairs) do slot
+        i = (1,3,2)[slot]
+        p = slot==3 ? sources[slot].beam : sources[slot]
+        shifted_wavelength = C0/(C0/something(wavelength,p.wavelength)+PAIR_OFFSETS_HZ[i])
+        angle = something(half_angle,i==2 ? y_half_angle : p.half_angle)
+        beam = BeamPair(; wavelength=shifted_wavelength,powers=power_scale .* p.powers,p.waists,half_angle=angle,p.phase)
+        bisector = TRANSVERSE_BISECTORS[i] ./ sqrt(2)
+        MirroredBeamPair(beam,TRANSVERSE_AXES[i],bisector,(p.center[1],0.,p.center[2]))
+    end
+end
+
 function beam_geometry(::NormalBeamPair)
     return (; directions=(Y_AXIS, -1 .* Y_AXIS), polarizations=(Z_AXIS, X_AXIS))
 end
@@ -200,18 +218,33 @@ end
 """Return separate ground/excited fields (T), gradients (T/m), energies (J), forces (N), and shift (Hz)."""
 evaluate(pairs, ground, excited, x, z) = evaluate(pairs, ground, excited, x, 0.0, z)
 
-function evaluate(pairs, ground, excited, x, y, z)
+function evaluate(pairs, ground, excited, x, y, z; pair_responses=nothing)
     spin = (0.0, 0.0, 0.0)
     gradients = (spin, spin, spin)
     intensity = 0.0
-    for pair in pairs
+    weighted_spin = (spin,spin)
+    weighted_gradient = (gradients,gradients)
+    for (i,pair) in enumerate(pairs)
         contribution = pair_spin(pair, x, y, z)
         intensity += contribution.intensity
         spin = spin .+ contribution.spin
         gradients = map((a,b) -> a .+ b, gradients, contribution.gradients)
+        if !isnothing(pair_responses)
+            weights = pair_responses[i]
+            weighted_spin = ntuple(j->weighted_spin[j].+weights[j].vector.*contribution.spin,2)
+            weighted_gradient = ntuple(2) do j
+                map((a,b)->a.+weights[j].vector.*b,weighted_gradient[j],contribution.gradients)
+            end
+        end
     end
-    g = manifold_observables(ground, spin, gradients)
-    e = manifold_observables(excited, spin, gradients)
+    g,e = if isnothing(pair_responses)
+        (manifold_observables(ground, spin, gradients),manifold_observables(excited, spin, gradients))
+    else
+        map((ground,excited),(1,2)) do state,j
+            unit = Manifold(;alpha_v=1.,state.gF,state.F,state.mF,state.axis)
+            manifold_observables(unit,weighted_spin[j],weighted_gradient[j])
+        end
+    end
     # pair_spin stores half of i(E* × E) in intensity units.
     spin_intensity = 2 .* spin
     optical_spin = iszero(intensity) ? (0.0,0.0,0.0) : spin_intensity ./ intensity

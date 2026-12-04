@@ -260,3 +260,14 @@ end
     level = OOT.RepumpLevel(:P2,5,3)
     @test OOT.repump_step(origin,origin,level,no_light,Xoshiro(5)) == (origin,origin,level,0.)
 end
+
+@testset "Threaded transverse loading" begin
+    positions = [(i*1e-6,-i*2e-6,i*3e-6) for i in 1:4]
+    function check_load(dt)
+        config = initialize_oot(;geometry=:transverse,atom_count=4,total_steps=0,time_step=dt)
+        result = simulate(config;rng=Random.Xoshiro(42),initial_positions=positions,parallel=true)
+        @test first.(result.trajectories) == positions
+        return result.momenta
+    end
+    @test check_load(1e-5) == check_load(5e-6)
+end

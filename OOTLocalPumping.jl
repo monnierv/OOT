@@ -17,9 +17,14 @@ const LAB_SPHERICAL = (ComplexF64[1,-im,0]/sqrt(2), ComplexF64[0,0,1],
 function cooling_dipole(laser)
     helicity = laser.polarization === RIGHT_CIRCULAR ? 1 : -1
     # Right-handed transverse frame around the positive Cartesian axis.
-    u = LAB_AXES[mod1(laser.axis+1,3)]
-    v = LAB_AXES[mod1(laser.axis+2,3)]
-    polarization = (collect(u) + im*helicity*collect(v))/sqrt(2)
+    a = collect(laser.propagation_axis)
+    arbitrary = LAB_AXES[mod1(laser.axis+1,3)]
+    if abs(dot(a,arbitrary))>0.95
+        arbitrary = LAB_AXES[argmin(abs.(a))]
+    end
+    u = normalize(collect(arbitrary)-dot(a,arbitrary)*a)
+    v = cross(a,u)
+    polarization = (u + im*helicity*v)/sqrt(2)
     return sum(dot(b,polarization)*D for (b,D) in zip(LAB_SPHERICAL,LAB_DIPOLES))
 end
 
@@ -31,6 +36,9 @@ LocalPumping(beams) = LocalPumping(map(cooling_dipole,beams))
 function local_stark_hamiltonians(position, trap)
     Hg, He = zeros(ComplexF64,2,2), zeros(ComplexF64,4,4)
     isnothing(trap) && return Hg,He
+    if !isnothing(trap.pair_responses)
+        return transverse_hamiltonians(trap.pairs,trap.pair_responses,position,has_tensor(trap))
+    end
     ground = OOTPhysics.DEFAULT_GROUND
     sample = OOTPhysics.evaluate(trap.pairs,ground,trap.excited,position...)
     for (H,spin,level,field,alpha) in ((Hg,GROUND_SPIN,ground,sample.ground.field,trap.ground_scalar),
@@ -52,18 +60,25 @@ end
 # weighted by the square root of its Lorentzian rate. This partially secular
 # model retains interference between unresolved internal channels and is
 # basis invariant at exact degeneracy. Resolved coherences precess under H.
-function local_optical_operators(config, dressed, velocity, position=(0.,0.,0.))
+function cooling_detuning(laser,velocity)
+    return 2π*(laser.frequency-resonance) -
+           (2π*laser.frequency/C0)*dot(laser_direction(laser),velocity)
+end
+
+function dressed_beam_operator!(laser,dressed,dipole,delta,position)
     g,e = dressed
     Γ = OpticalPumping.GAMMA
+    scale = sqrt((Γ/2)*laser.intensity*beam_envelope(laser,position)/cooling_saturation_intensity)
+    for j in axes(dipole,2), i in axes(dipole,1)
+        dipole[i,j] *= scale / hypot(1,2*(delta-e.values[i]+g.values[j])/Γ)
+    end
+    return e.vectors * dipole * g.vectors'
+end
+
+function local_optical_operators(config, dressed, velocity, position=(0.,0.,0.))
+    g,e = dressed
     return map(config.molasses_lasers,config.pumping.dipoles) do laser, D
-        delta = 2π*(laser.frequency-resonance) -
-                (2π*laser.frequency/C0)*laser.direction*velocity[laser.axis]
-        scale = sqrt((Γ/2)*laser.intensity*beam_envelope(laser,position)/cooling_saturation_intensity)
-        A = e.vectors' * D * g.vectors
-        for j in axes(A,2), i in axes(A,1)
-            A[i,j] *= scale / hypot(1,2*(delta-e.values[i]+g.values[j])/Γ)
-        end
-        e.vectors * A * g.vectors'
+        dressed_beam_operator!(laser,dressed,e.vectors'*D*g.vectors,cooling_detuning(laser,velocity),position)
     end
 end
 
@@ -82,23 +97,46 @@ function propagate_no_jump(evolution, psi, dt)
     return evolution.vectors * (exp.(dt .* evolution.values) .* (evolution.inverse*psi))
 end
 
-function sample_quantum_jump(rng, H, jumps, psi, remaining)
-    evolution = no_jump_propagator(H,jumps)
+function cached_amplitudes(evolution,psi,::Val{N}) where N
+    vectors = ntuple(j->ntuple(i->evolution.vectors[i,j],Val(N)),Val(N))
+    coeff = Tuple(evolution.inverse*psi)
+    frequencies = Tuple(evolution.values)
+    return function (t)
+        weights = ntuple(j->exp(t*frequencies[j])*coeff[j],Val(N))
+        ntuple(i->sum(ntuple(j->vectors[j][i]*weights[j],Val(N))),Val(N))
+    end
+end
+
+function sample_quantum_jump(rng, H::AbstractMatrix, jumps, psi, remaining)
+    return sample_quantum_jump(rng,no_jump_propagator(H,jumps),jumps,psi,remaining)
+end
+
+function sample_quantum_jump(rng, evolution, jumps, psi, remaining)
+    # The same propagator can be reused when both the field and laser detunings
+    # are fixed. Cache the wavefunction's modal coefficients during each search.
+    evolve = if isnothing(evolution.inverse)
+        t->exp(t*evolution.generator)*psi
+    elseif length(psi)==2
+        cached_amplitudes(evolution,psi,Val(2))
+    else
+        cached_amplitudes(evolution,psi,Val(4))
+    end
     threshold = rand(rng)
-    end_state = propagate_no_jump(evolution,psi,remaining)
+    end_state = evolve(remaining)
     if sum(abs2,end_state) >= threshold
-        return remaining,end_state/norm(end_state),0,end_state/norm(end_state)
+        normalized = collect(end_state)./norm(end_state)
+        return remaining,normalized,0,normalized
     end
     lo,hi = 0.0,remaining
     for _ in 1:25
         mid = (lo+hi)/2
-        if sum(abs2,propagate_no_jump(evolution,psi,mid)) >= threshold
+        if sum(abs2,evolve(mid)) >= threshold
             lo = mid
         else
             hi = mid
         end
     end
-    at_jump = propagate_no_jump(evolution,psi,hi)
+    at_jump = collect(evolve(hi))
     products = map(L -> L*at_jump,jumps)
     weights = map(p -> sum(abs2,p),products)
     selector = rand(rng)*sum(weights)
@@ -140,6 +178,15 @@ function spin_populations(psi)
     return length(psi)==2 ? (p...,0.,0.,0.,0.) : (0.,0.,p...)
 end
 
+function local_scattering_recoil(rng,lasers,excited,index,induced_count)
+    if excited && index>induced_count
+        return (-HPLANCK/molasses_wavelength) .* emission_direction(rng,2rand(rng)-1)
+    end
+    laser = lasers[index]
+    recoil = (excited ? -1 : 1)*HPLANCK*laser.frequency/C0
+    return recoil .* laser_direction(laser)
+end
+
 function local_pumping_step(position,momentum,psi,config,rng; duration=config.time_step)
     # Optical coefficients and force derivatives are frozen at the start of
     # the mechanical step; Doppler shifts are refreshed after each recoil.
@@ -176,16 +223,9 @@ function local_pumping_step(position,momentum,psi,config,rng; duration=config.ti
         psi = next
         remaining -= dt
         iszero(index) && break
-        if excited && index > length(induced)
-            spontaneous += 1
-            direction = emission_direction(rng,2rand(rng)-1)
-            momentum = map((p,u)->p-HPLANCK/molasses_wavelength*u,momentum,direction)
-        else
-            stimulated += excited
-            laser = config.molasses_lasers[index]
-            recoil = (excited ? -1 : 1)*HPLANCK*laser.frequency/C0*laser.direction
-            momentum = Base.setindex(momentum,momentum[laser.axis]+recoil,laser.axis)
-        end
+        spontaneous += excited && index>length(induced)
+        stimulated += excited && index<=length(induced)
+        momentum = momentum .+ local_scattering_recoil(rng,config.molasses_lasers,excited,index,length(induced))
     end
     return position,momentum,psi,spontaneous,stimulated,excited_dwell,hazard,shelf_density
 end
@@ -228,7 +268,7 @@ function dressed_stationary(config,position,velocity)
         absorption = real(tr(a*ρg*a'))
         induced = config.stimulated_emission ? real(tr(emission[i]*ρe*a)) : 0.0
         stimulated += induced
-        force[laser.axis] += HPLANCK*laser.frequency/C0*laser.direction*(absorption-induced)
+        force .+= (HPLANCK*laser.frequency/C0*(absorption-induced)) .* laser_direction(laser)
     end
     return (; force=Tuple(force), stimulated, spontaneous=OpticalPumping.GAMMA*real(tr(ρe)),
             densities=(ρg,ρe))
