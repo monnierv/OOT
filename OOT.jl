@@ -103,13 +103,14 @@ struct OOTConfig{N,T,P,L,R}
     repumper::R
 end
 
-function default_lasers(detuning, intensity, waist=OOTPhysics.DEFAULT_COOLING_WAIST)
+function default_lasers(detuning, intensity, waist=OOTPhysics.DEFAULT_COOLING_WAIST; optical_trap=false)
     frequency = resonance + detuning
     return ntuple(6) do i
         axis = (i + 1) ÷ 2
         forward = isodd(i)
+        plus = xor(forward,optical_trap)
         LaserParams(frequency, intensity, forward ? 1 : -1,
-                    forward ? RIGHT_CIRCULAR : LEFT_CIRCULAR; axis, waist)
+                    plus ? RIGHT_CIRCULAR : LEFT_CIRCULAR; axis, waist)
     end
 end
 
@@ -245,6 +246,7 @@ function initialize_oot(;
     auxiliary_pairs=nothing,
     auxiliary_wavelength::Union{Nothing,Real}=nothing,
     auxiliary_power::Real=geometry===:transverse ? TRANSVERSE_POWER : 12.877e-3,
+    auxiliary_waist::Union{Nothing,Real}=nothing,
     auxiliary_half_angle::Union{Nothing,Real}=nothing,
     excited_manifold::Union{Nothing,OOTPhysics.Manifold}=nothing,
     conservative_force::Symbol=geometry===:transverse ? :occupied : :off,
@@ -273,6 +275,8 @@ function initialize_oot(;
     geometry in (nothing,:longitudinal,:transverse) ||
         throw(ArgumentError("geometry must be :transverse or :longitudinal"))
     transverse = geometry===:transverse
+    transverse || isnothing(auxiliary_waist) ||
+        throw(ArgumentError("auxiliary_waist is supported for the transverse geometry"))
     pair_responses = nothing
     if transverse
         optical_trap && optical_pumping && pumping_basis===:local ||
@@ -283,7 +287,8 @@ function initialize_oot(;
         lambda = something(auxiliary_wavelength,TRANSVERSE_WAVELENGTH)
         angle = something(auxiliary_half_angle,TRANSVERSE_HALF_ANGLE)
         0<angle<=π/2 || throw(ArgumentError("the transverse half-angle must be in (0, π/2]"))
-        trap_pairs,pair_responses = transverse_setup(lambda,angle,auxiliary_power)
+        trap_pairs,pair_responses = transverse_setup(lambda,angle,auxiliary_power;
+            waist=something(auxiliary_waist,TRANSVERSE_WAIST))
         template = OOTPhysics.DEFAULT_EXCITED
         alpha = PolarizabilityExplorer.polarizabilities(COOLING_VECTOR_TENSOR_MODEL,lambda*1e9)
         excited_manifold = OOTPhysics.Manifold(;alpha_v=alpha.vector,template.gF,template.F,template.mF,template.axis)
@@ -293,7 +298,7 @@ function initialize_oot(;
 
     beams = if isnothing(lasers)
         transverse ? transverse_lasers(trap_pairs,pair_responses,detuning,beam_intensity,beam_waist) :
-                     default_lasers(detuning, beam_intensity, beam_waist)
+                     default_lasers(detuning, beam_intensity, beam_waist; optical_trap)
     else
         supplied = Tuple(lasers)
         !isempty(supplied) && all(laser -> laser isa LaserParams, supplied) ||
@@ -750,11 +755,13 @@ If every atom exits early, the final count is the last simulated step.
 `trap_schedule` optionally supplies one `(trap, center)` sample per mechanical
 timestep, with an optional final sample for the run endpoint. Optical fields
 are held fixed within each step. Containment follows the moving center.
+Set `remove_shelved=true` to end trajectories at the first resolved ³P₂ shelving event.
 """
 function simulate(config=initialize_oot(); rng::AbstractRNG=Random.default_rng(),
-                  initial_positions=nothing, yield_interval::Integer=0, parallel::Bool=false, progress=nothing, trap_schedule=nothing)
+                  initial_positions=nothing, yield_interval::Integer=0, parallel::Bool=false,
+                  progress=nothing, trap_schedule=nothing, remove_shelved::Bool=false)
     if parallel && Threads.nthreads()>1 && config.atom_count>1
-        return simulate_batches(config,rng,initial_positions,yield_interval,progress,trap_schedule)
+        return simulate_batches(config,rng,initial_positions,yield_interval,progress,trap_schedule,remove_shelved)
     end
     isnothing(trap_schedule) || length(trap_schedule) in (config.total_steps,config.total_steps+1) ||
         throw(ArgumentError("trap_schedule needs one sample per step and may include the endpoint"))
@@ -865,7 +872,12 @@ function simulate(config=initialize_oot(); rng::AbstractRNG=Random.default_rng()
                             repump_states[j] = level
                             states[j] = level.manifold===:P2 ? METASTABLE_P2 : 9
                             if level.manifold===:P2
-                                push!(shelving_times[j],i*config.time_step-unspent)
+                                time = i*config.time_step-unspent
+                                push!(shelving_times[j],time)
+                                if remove_shelved
+                                    lost[j] = true
+                                    loss_times[j] = time
+                                end
                             end
                             remaining = unspent
                             continue
@@ -934,7 +946,7 @@ end
 
 # The atoms are independent. Partitioning by atom avoids a scheduling barrier
 # at every timestep and keeps each batch on a private random stream.
-function simulate_batches(config,rng,initial_positions,yield_interval,progress,trap_schedule)
+function simulate_batches(config,rng,initial_positions,yield_interval,progress,trap_schedule,remove_shelved)
     n = config.atom_count
     batches = min(n,Threads.nthreads())
     atom_ranges = [((i-1)*n÷batches+1):(i*n÷batches) for i in 1:batches]
@@ -963,7 +975,7 @@ function simulate_batches(config,rng,initial_positions,yield_interval,progress,t
             batch_positions = isnothing(positions) ? nothing : positions[indices]
             callback = isnothing(progress) ? nothing : (completed,_) -> (steps[i][] = completed)
             results[i] = simulate(batch;rng=Random.Xoshiro(seeds[i]),initial_positions=batch_positions,
-                                  yield_interval,progress=callback,trap_schedule)
+                                  yield_interval,progress=callback,trap_schedule,remove_shelved)
             finished[i][] = true
         end
     finally

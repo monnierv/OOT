@@ -6,6 +6,43 @@ include("OOT.jl")
 using .OOT
 using .OpticalPhysics
 
+@testset "Circular Stark shift agrees with explicit E1 perturbation theory" begin
+    P = OOT.OOTPhysics
+    explorer = OOT.PolarizabilityExplorer
+    model = OOT.COOLING_VECTOR_TENSOR_MODEL
+    line = only(l for l in OOT.YB171.lines if l.from_manifold==3 && l.to_manifold==7)
+    channel = only(t for t in model.terms if t.line_id==line.id && t.Fp==5//2)
+    isolated = merge(model,(;terms=(channel,),vector=filter(t->t.omega==channel.omega,model.vector)))
+    wavelength = OOT.TRANSVERSE_WAVELENGTH
+    alpha = explorer.polarizabilities(isolated,1e9*wavelength)
+    ground = (;scalar=0.,vector=0.,tensor=0.)
+    origin = (0.,0.,0.)
+    omega = 2π*P.C0/wavelength
+    state = P.DEFAULT_EXCITED
+    for q in (-1,1)
+        beam = P.BeamPair(;wavelength,half_angle=0.,phase=-q*π/2)
+        pair = P.MirroredBeamPair(beam,(1.,0.,0.),(0.,0.,1.),origin)
+        optical = P.pair_spin(pair,origin...)
+        _,components = OOT.auxiliary_light(pair,origin)
+        @test abs2(components[q+2]) ≈ optical.intensity
+        @test sum(abs2(components[i]) for i in 1:3 if i!=q+2) < 1e-24*optical.intensity
+        # For F=3/2 -> F'=5/2 the stretched transfer has CG²=1. The
+        # opposite transfer from that sublevel has CG²=1/10. Divide
+        # both by 2F'+1 to convert the reduced line strength.
+        strong,weak = channel.d2/6,channel.d2/60
+        H = last(OOT.transverse_hamiltonians((pair,),((ground,alpha),),origin,true))
+        prefactor = -optical.intensity/(2P.C0*P.EPS0*P.HBAR^2)
+        shift(rotating,counter) = prefactor*(rotating/(channel.omega-omega)+counter/(channel.omega+omega))
+        plus,minus = q==1 ? (strong,weak) : (weak,strong)
+        @test real(H[1,1]) ≈ shift(plus,minus) rtol=1e-12
+        @test real(H[end,end]) ≈ shift(minus,plus) rtol=1e-12
+        field = P.evaluate((pair,),P.DEFAULT_GROUND,state,origin...;pair_responses=((ground,alpha),)).excited.field
+        @test 2state.F*state.gF*P.MU_B*field[3]/P.HBAR ≈ real(H[1,1]-H[end,end]) rtol=1e-12
+        laser = OOT.LaserParams(OOT.resonance,1.,1,q==1 ? OOT.RIGHT_CIRCULAR : OOT.LEFT_CIRCULAR;axis=3)
+        @test OOT.cooling_dipole(laser) ≈ -q .* OOT.LAB_DIPOLES[q+2]
+    end
+end
+
 @testset "Ytterbium molasses transitions" begin
     config = initialize_oot()
     @test OOT.resonance ≈ 539390405761e3 rtol=2e-15

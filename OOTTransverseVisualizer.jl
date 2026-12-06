@@ -5,7 +5,7 @@ const PHYSICAL_POLARIZABILITIES = (PolarizabilityExplorer.polarizability_model(1
 
 auxiliary_beam(p::BeamPair) = p
 auxiliary_beam(p) = p.beam
-const LAB_SPHERICAL = (ComplexF64[1,-im,0]/sqrt(2),ComplexF64[0,0,1],ComplexF64[-1,-im,0]/sqrt(2))
+const LAB_SPHERICAL = OOT.LAB_SPHERICAL
 include("OOTAuxiliaryLoss.jl")
 const AUXILIARY_LINE_MODEL = auxiliary_loss_model()
 const VIZ_SPIN = let up = diagm(1=>sqrt.([3.,4.,3.]))

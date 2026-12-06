@@ -7,12 +7,12 @@ const TRANSVERSE_HALF_ANGLE = 0.01
 const TRANSVERSE_DETUNING = -833275.9244991544
 const GROUND_POLARIZABILITY_MODEL = PolarizabilityExplorer.polarizability_model(1,1)
 
-function transverse_setup(wavelength,half_angle,power)
+function transverse_setup(wavelength,half_angle,power; waist=TRANSVERSE_WAIST)
     isfinite(power) && power>0 || throw(ArgumentError("auxiliary_power must be positive and finite"))
     nominal = OOTPhysics.transverse_pairs(;wavelength,half_angle)
     power_scale = power/sum(p->sum(p.beam.powers),nominal)
     pairs = OOTPhysics.transverse_pairs(;wavelength,half_angle,power_scale,
-                                        waists=(TRANSVERSE_WAIST,TRANSVERSE_WAIST))
+                                        waists=(waist,waist))
     responses = map(pairs) do pair
         map(model->PolarizabilityExplorer.polarizabilities(model,pair.beam.wavelength*1e9),
             (GROUND_POLARIZABILITY_MODEL,COOLING_VECTOR_TENSOR_MODEL))
@@ -28,7 +28,7 @@ function transverse_lasers(pairs,responses,detuning,intensity,waist)
     for (pair,alpha) in zip(pairs,responses)
         gradients = OOTPhysics.pair_spin(pair,0.,0.,0.).gradients
         for i in 1:3
-            gradient[:,i] .-= alpha[2].vector .* gradients[i]
+            gradient[:,i] .+= alpha[2].vector .* gradients[i]
         end
     end
     return ntuple(6) do i
@@ -54,11 +54,12 @@ function transverse_hamiltonians(pairs,responses,position,tensor_enabled)
     end
     scale = -1/(2C0*OOTPhysics.EPS0*OOTPhysics.HBAR)
     for (i,F,operators) in ((1,0.5,GROUND_SPIN),(2,1.5,COOLING_SPIN))
+        vector_scale = OOTPhysics.vector_stark_scale(F)/OOTPhysics.HBAR
         for j in axes(H[i],1)
             H[i][j,j] = scale*scalar[i]
         end
         for j in 1:3
-            H[i] .+= (scale*vector[i][j]/F) .* operators[j]
+            H[i] .+= (vector_scale*vector[i][j]) .* operators[j]
         end
     end
     if tensor_enabled

@@ -11,12 +11,15 @@ const LAB_DIPOLES = let matrices = ntuple(_ -> zeros(ComplexF64,4,2),3)
     matrices
 end
 const LAB_AXES = ((1.,0.,0.), (0.,1.,0.), (0.,0.,1.))
+# Orthonormal polarization basis ordered by absorbed Δm = -1, 0, +1.
+# The projections use dot(basis, envelope) with E(t) = Re(envelope exp(-iωt)).
 const LAB_SPHERICAL = (ComplexF64[1,-im,0]/sqrt(2), ComplexF64[0,0,1],
                        ComplexF64[-1,-im,0]/sqrt(2))
 
 function cooling_dipole(laser)
     helicity = laser.polarization === RIGHT_CIRCULAR ? 1 : -1
-    # Right-handed transverse frame around the positive Cartesian axis.
+    # Helicity is referenced to the stored positive axis for both beam directions.
+    # +1 uses u+i v (σ⁺ about that axis), with v = axis × u.
     a = collect(laser.propagation_axis)
     arbitrary = LAB_AXES[mod1(laser.axis+1,3)]
     if abs(dot(a,arbitrary))>0.95

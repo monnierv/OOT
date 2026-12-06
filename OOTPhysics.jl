@@ -170,6 +170,8 @@ function pair_spin(pair, x, y, z)
     q = (2π / beam.wavelength) .* (k1 .- k2)
     fringe, cosine = sincos(dot(q,offset) + beam.phase)
     overlap = sqrt(i1) * sqrt(i2)
+    # For Re(E exp(-iωt)), the relative phasor of beam 2 is exp(-iΦ).
+    # The returned spin is i(E* × E)/2 in intensity-normalized units.
     amplitude = overlap * fringe
     direction = cross3(e1,e2)
     intensity = max(0.0, i1 + i2 + 2overlap*dot(e1,e2)*cosine)
@@ -203,13 +205,15 @@ function polarization_quadrupole(pairs, position)
     return Q
 end
 
+vector_stark_scale(F) = 1 / (2C0 * EPS0 * F)
+
 function manifold_observables(state, spin, gradients)
     axis = state.axis
-    field_coefficient = -state.alpha_v / (2C0 * EPS0 * MU_B * state.gF * state.F)
+    field_coefficient = state.alpha_v * vector_stark_scale(state.F) / (MU_B * state.gF)
     field = field_coefficient .* spin
     field_gradx, field_grady, field_gradz = map(g -> field_coefficient .* g, gradients)
     # Evaluate the equivalent energy directly so gF cancels analytically.
-    coefficient = -state.alpha_v * state.mF / (2C0 * EPS0 * state.F)
+    coefficient = state.alpha_v * state.mF * vector_stark_scale(state.F)
     energy = coefficient * dot(spin, axis)
     force_xyz = map(g -> -coefficient * dot(g, axis), gradients)
     force = (force_xyz[1], force_xyz[3])
@@ -286,7 +290,7 @@ struct CoolingPair
     intensity::Float64
     waist::Float64
 
-    function CoolingPair(; orientation=0.0, along_y::Bool=false, helicity=1, detuning=-2π*120e3, intensity=DEFAULT_COOLING_SATURATION*COOLING_SATURATION_INTENSITY,
+    function CoolingPair(; orientation=0.0, along_y::Bool=false, helicity=-1, detuning=-2π*120e3, intensity=DEFAULT_COOLING_SATURATION*COOLING_SATURATION_INTENSITY,
                          waist=DEFAULT_COOLING_WAIST)
         all(isfinite, (orientation, detuning, intensity)) && intensity >= 0 ||
             throw(ArgumentError("cooling angle, detuning, and intensity must be finite, with intensity ≥ 0"))
