@@ -72,7 +72,7 @@ end
 # Bound the detuning over the entire box. The squared distance from a beam
 # axis and the absolute axial displacement reach their maxima at vertices.
 function wavelength_box_bound(config,edges)
-    vertices = collect(Iterators.product(edges...))
+    vertices = [OOTPhysics.grating_position(config.pairs,r) for r in Iterators.product(edges...)]
     lower_shift = 0.
     vector_bound = zeros(3)
     tensor_bound = 0.
@@ -88,7 +88,7 @@ function wavelength_box_bound(config,edges)
             axial = maximum(r->abs(dot(k,r)),offsets)
             radial2 = maximum(r->sum(abs2,r .- dot(k,r).*k),offsets)
             width_factor = 1+(axial/rayleigh)^2
-            midpoint = map(edge->sum(edge)/2,edges) .- pair.center
+            midpoint = OOTPhysics.grating_position(config.pairs,map(edge->sum(edge)/2,edges)) .- pair.center
             half_diagonal = norm(map(edge->(edge[2]-edge[1])/2,edges))
             near_radius = max(0.,norm(midpoint .- dot(k,midpoint).*k)-half_diagonal)
             low = peak[i]*exp(-2radial2/beam.waists[i]^2)/width_factor
@@ -140,10 +140,11 @@ function wavelength_metrics(config; nodes=25)
     K = -(J+J')/2
     dynamics = [zeros(3,3) Matrix{Float64}(I,3,3); J/YB171_MASS -damping/YB171_MASS]
     coordinates = map(w->range(-w,w;length=nodes),widths)
-    grid = [wavelength_response(config,r;losses=true) for r in Iterators.product(coordinates...)]
+    grid = [wavelength_response(config,OOTPhysics.grating_position(config.pairs,r);losses=true) for r in Iterators.product(coordinates...)]
     work = ntuple(3) do axis
         xs = range(0.,widths[axis];length=301)
-        fs = [wavelength_response(config,ntuple(i->i==axis ? x : 0.,3)).response.force[axis] for x in xs]
+        direction = OOTPhysics.grating_position(config.pairs,ntuple(i->Float64(i==axis),3))
+        fs = [dot(wavelength_response(config,x.*direction).response.force,direction) for x in xs]
         # Integrate only through the first restoring segment from the origin.
         crossing = findfirst(>=(0),fs[2:end])
         last_index = isnothing(crossing) ? length(xs) : crossing+1

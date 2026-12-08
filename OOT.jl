@@ -93,7 +93,7 @@ struct OOTConfig{N,T,P,L,R}
     record_interval::Int
     escape_distance::Float64
     escape_half_width::Float64
-    gravity::Float64
+    gravity::Union{Float64,NTuple{3,Float64}}
     trap::T
     pumping::P
     occupied_force::Bool
@@ -101,6 +101,15 @@ struct OOTConfig{N,T,P,L,R}
     auxiliary_loss::L
     auxiliary_photon_scattering::Bool
     repumper::R
+end
+
+# A scalar gravity retains its historic direction along the original x grating.
+# A vector is supplied directly in the configured spatial frame.
+function gravity_vector(config)
+    g = config.gravity
+    g isa Tuple && return g
+    a = (g,0.,0.)
+    return config.geometry===:transverse ? OOTPhysics.to_cooling_frame(a) : a
 end
 
 function default_lasers(detuning, intensity, waist=OOTPhysics.DEFAULT_COOLING_WAIST; optical_trap=false)
@@ -240,7 +249,7 @@ function initialize_oot(;
     detuning::Real=geometry===:transverse ? TRANSVERSE_DETUNING : -120e3,
     beam_intensity::Real=OOTPhysics.DEFAULT_COOLING_SATURATION*cooling_saturation_intensity,
     beam_waist::Real=OOTPhysics.DEFAULT_COOLING_WAIST,
-    gravity::Real=0.0,
+    gravity::Union{Real,NTuple{3,Real}}=0.0,
     lasers=nothing,
     optical_trap::Bool=!isnothing(geometry),
     auxiliary_pairs=nothing,
@@ -270,7 +279,7 @@ function initialize_oot(;
     for (name, value) in pairs((; initial_temperature, initial_spread))
         isfinite(value) && value >= 0 || throw(ArgumentError("$name must be finite and nonnegative"))
     end
-    isfinite(gravity) || throw(ArgumentError("gravity must be finite"))
+    (gravity isa Real ? isfinite(gravity) : all(isfinite,gravity)) || throw(ArgumentError("gravity must be finite"))
 
     geometry in (nothing,:longitudinal,:transverse) ||
         throw(ArgumentError("geometry must be :transverse or :longitudinal"))
@@ -291,7 +300,8 @@ function initialize_oot(;
             waist=something(auxiliary_waist,TRANSVERSE_WAIST))
         template = OOTPhysics.DEFAULT_EXCITED
         alpha = PolarizabilityExplorer.polarizabilities(COOLING_VECTOR_TENSOR_MODEL,lambda*1e9)
-        excited_manifold = OOTPhysics.Manifold(;alpha_v=alpha.vector,template.gF,template.F,template.mF,template.axis)
+        excited_manifold = OOTPhysics.Manifold(;alpha_v=alpha.vector,template.gF,template.F,template.mF,
+                                               axis=OOTPhysics.to_cooling_frame(template.axis))
         available_tensor = alpha.tensor
         tensor_value = tensor_enabled ? alpha.tensor : 0.0
     end
@@ -356,7 +366,7 @@ function initialize_oot(;
     pumping = if !optical_pumping
         nothing
     elseif pumping_basis === :local
-        LocalPumping(beams)
+        LocalPumping(beams;transverse)
     else
         OpticalPumping.PumpModel(map(pumping_bound_beam,beams); stimulated_emission)
     end
@@ -366,7 +376,7 @@ function initialize_oot(;
     auxiliary_loss = (auxiliary_scattering_loss || auxiliary_photon_scattering) ? auxiliary_loss_model() : nothing
     metastable_repumping && isnothing(auxiliary_loss) &&
         throw(ArgumentError("metastable repumping requires auxiliary scattering loss and local optical pumping"))
-    repumper = metastable_repumping ? RepumpModel(isnothing(repump_beam) ? RepumpBeam(direction=repump_up(gravity)) : repump_beam) : nothing
+    repumper = metastable_repumping ? RepumpModel(isnothing(repump_beam) ? default_repump_beam(gravity,transverse) : repump_beam;transverse) : nothing
     waist_limit = if auxiliary_waist_cutoff && !isnothing(trap)
         minimum(pair -> minimum(auxiliary_beam(pair).waists), trap.pairs; init=Inf)
     else
@@ -374,7 +384,7 @@ function initialize_oot(;
     end
     return OOTConfig(beams,something(geometry,:longitudinal), Int(atom_count), Float64(mass), Float64(initial_temperature),
                      Float64(initial_spread), Float64(time_step), Int(total_steps),
-                     Int(record_interval), Float64(escape_distance), waist_limit, Float64(gravity), trap,
+                     Int(record_interval), Float64(escape_distance), waist_limit, gravity isa Real ? Float64(gravity) : map(Float64,gravity), trap,
                      pumping, conservative_force === :occupied, stimulated_emission, auxiliary_loss, auxiliary_photon_scattering, repumper)
 end
 
@@ -387,7 +397,12 @@ end
 trap_field(position, ::Nothing) = (0.0, 0.0, 0.0)
 
 function trap_observables(position,trap)
-    return OOTPhysics.evaluate(trap.pairs,OOTPhysics.DEFAULT_GROUND,trap.excited,position...;
+    ground = OOTPhysics.DEFAULT_GROUND
+    if !isnothing(trap.pair_responses)
+        ground = OOTPhysics.Manifold(;ground.alpha_v,ground.gF,ground.F,ground.mF,
+                                     axis=OOTPhysics.to_cooling_frame(ground.axis))
+    end
+    return OOTPhysics.evaluate(trap.pairs,ground,trap.excited,position...;
                                pair_responses=trap.pair_responses)
 end
 
@@ -475,7 +490,7 @@ end
 # Evaluate Doppler shifts at each event. Hold dressed spectra fixed within a time step.
 function trap_step(position, momentum, config, rng)
     remaining = config.time_step
-    gravity = (config.mass * config.gravity, 0.0, 0.0)
+    gravity = (config.mass .* gravity_vector(config))
     conservative = has_conservative_force(config.trap)
     force = conservative ? gravity .+ vector_stark_force(position, config.trap) : gravity
     beams = config.molasses_lasers
@@ -537,7 +552,7 @@ function pumping_bound_beam(laser)
 end
 
 function occupied_force(position, state, config)
-    gravity = (config.mass * config.gravity,0.0,0.0)
+    gravity = (config.mass .* gravity_vector(config))
     config.occupied_force || return gravity
     ground = state in (OpticalPumping.G_MINUS,OpticalPumping.G_PLUS)
     level = ground ? OOTPhysics.DEFAULT_GROUND : config.trap.excited
@@ -652,7 +667,7 @@ end
 function local_mean_force(velocity::NTuple{3,Real}, config; position=(0.0, 0.0, 0.0))
     if !isnothing(config.pumping)
         stationary = pumping_stationary(config,position,velocity)
-        force = stationary.force .+ (config.mass*config.gravity,0.,0.)
+        force = stationary.force .+ (config.mass .* gravity_vector(config))
         if config.occupied_force && config.pumping isa LocalPumping
             derivatives = stark_derivatives(position,config.trap)
             force = force .+ map(derivative -> -OOTPhysics.HBAR *
@@ -660,7 +675,7 @@ function local_mean_force(velocity::NTuple{3,Real}, config; position=(0.0, 0.0, 
         end
         return force
     end
-    force = [config.mass * config.gravity, 0.0, 0.0]
+    force = collect(config.mass .* gravity_vector(config))
     if has_conservative_force(config.trap)
         force .+= vector_stark_force(position, config.trap)
     end
@@ -721,11 +736,14 @@ function cloud_summary(positions, momenta, mass)
             kinetic_temperature=mean(temperature_xyz))
 end
 
+cell_coordinates(position,config) = config.geometry===:transverse ?
+    OOTPhysics.to_grating_frame(position) : position
+
 well_half_width(config) = isnothing(config.trap) ? Inf :
     minimum(p->auxiliary_beam(p).wavelength/(4sin(auxiliary_beam(p).half_angle)),config.trap.pairs)
 
 outside_escape_bounds(position, config) =
-    maximum(abs,position) > config.escape_half_width || norm(position) > config.escape_distance
+    maximum(abs,cell_coordinates(position,config)) > config.escape_half_width || norm(position) > config.escape_distance
 
 """
     simulate(config=initialize_oot(); rng=Random.default_rng(), initial_positions=nothing, yield_interval=0, progress=nothing, trap_schedule=nothing)
@@ -736,7 +754,9 @@ Positions and momenta are (x, y, z) tuples, in m and kg·m/s.
 The three-dimensional kinetic temperature is the mean of the three axis temperatures. Internal
 state histories use 1-based indices into `OpticalPumping.LEVELS` when pumping is
 enabled and zeros in effective scattering mode. In the local coherent model,
-indices are the dominant laboratory-basis component for display only. Use
+indices are the dominant internal-basis component for display only. Transverse
+spinors retain the original grating-frame magnetic basis. Spatial inputs and
+outputs use the Cartesian cooling frame. Use
 `population_history` for the probabilities and `spinors` for the final states.
 `emission_counts` has spontaneous and stimulated rows, one column per atom,
 when either optical-pumping mode is enabled. State index 7 denotes terminal
@@ -767,7 +787,7 @@ function simulate(config=initialize_oot(); rng::AbstractRNG=Random.default_rng()
         throw(ArgumentError("trap_schedule needs one sample per step and may include the endpoint"))
     atoms = 1:config.atom_count
     positions = if isnothing(initial_positions) && config.geometry===:transverse
-        central_load_positions(rng,config.atom_count,0.7*well_half_width(config))
+        OOTPhysics.to_cooling_frame.(central_load_positions(rng,config.atom_count,0.7*well_half_width(config)))
     elseif isnothing(initial_positions)
         [ntuple(_ -> config.initial_spread * randn(rng), 3) for _ in atoms]
     else
@@ -780,6 +800,7 @@ function simulate(config=initialize_oot(); rng::AbstractRNG=Random.default_rng()
     end
     momentum_spread = sqrt(config.mass * k_B * config.initial_temperature)
     momenta = [ntuple(_ -> momentum_spread * randn(rng), 3) for _ in atoms]
+    config.geometry===:transverse && (momenta = OOTPhysics.to_cooling_frame.(momenta))
     states = isnothing(config.pumping) ? zeros(Int,config.atom_count) : rand(rng,1:2,config.atom_count)
     local_states = config.pumping isa LocalPumping
     spinors = local_states ? lab_spinor.(states) : nothing
@@ -800,7 +821,7 @@ function simulate(config=initialize_oot(); rng::AbstractRNG=Random.default_rng()
     active_steps = zeros(Int,config.atom_count)
     half_width = well_half_width(config)
     site = isnothing(trap_schedule) || isempty(trap_schedule) ? (0.,0.,0.) : first(trap_schedule).center
-    sustained_containment = BitVector([maximum(abs,p.-site)<=half_width for p in positions])
+    sustained_containment = BitVector([maximum(abs,cell_coordinates(p.-site,config))<=half_width for p in positions])
     initial = cloud_summary(positions, momenta, config.mass)
     trajectories = [[position] for position in positions]
     momentum_history = [[momentum] for momentum in momenta]
@@ -904,7 +925,7 @@ function simulate(config=initialize_oot(); rng::AbstractRNG=Random.default_rng()
             else
                 positions[j],momenta[j],states[j] = step(positions[j],momenta[j],states[j],step_config,rng)
             end
-            sustained_containment[j] &= maximum(abs,positions[j].-site)<=half_width
+            sustained_containment[j] &= maximum(abs,cell_coordinates(positions[j].-site,config))<=half_width
             escaped[j] = !lost[j] && outside_escape_bounds(positions[j],config)
             if i % config.record_interval == 0 || escaped[j] || lost[j] || i == config.total_steps
                 push!(times[j], i * config.time_step)
@@ -933,7 +954,7 @@ function simulate(config=initialize_oot(); rng::AbstractRNG=Random.default_rng()
             shelving_times, repumping_times, repumping_delays, repump_states, repump_state_history,
             initial, final, spinors, population_history, emission_counts, absorption_counts, active_steps,
             sustained_containment=sustained_containment .& .!escaped .& .!lost,
-            endpoint_containment=BitVector([maximum(abs,p.-site)<=half_width for p in positions]) .& .!escaped .& .!lost,
+            endpoint_containment=BitVector([maximum(abs,cell_coordinates(p.-site,config))<=half_width for p in positions]) .& .!escaped .& .!lost,
             steps_completed, duration=config.total_steps * config.time_step,
             retained_fraction=count(!, escaped .| lost) / config.atom_count)
 end
@@ -1020,10 +1041,10 @@ end
 function transverse_confinement(result,stable_positions,axes;neighbor_hold=0.05)
     config = result.config
     periods = ntuple(3) do axis
-        p = only(filter(p->!iszero(p.grating[axis]),config.trap.pairs))
+        p = only(filter(p->OOTPhysics.grating_index(p)==axis,config.trap.pairs))
         p.beam.wavelength/(2sin(p.beam.half_angle))
     end
-    cell(position) = ntuple(i->round(Int,position[i]/periods[i]),3)
+    cell(position) = ntuple(i->round(Int,cell_coordinates(position,config)[i]/periods[i]),3)
     sites = Dict(cell(position)=>position for position in stable_positions)
     neighbors = Set(filter(c->c!=(0,0,0),collect(keys(sites))))
     retained = findall(.!result.escaped .& .!result.lost)
@@ -1101,7 +1122,10 @@ function plot_trajectories(result; well_half_width=nothing)
 end
 
 # Express the full 3D trajectory in the transverse grating basis.
-grating_coordinates(p) = (p[1],(p[2]+p[3])/sqrt(2),(p[3]-p[2])/sqrt(2))
+function grating_coordinates(position)
+    x,y,z = OOTPhysics.to_grating_frame(position)
+    return (x,(y+z)/sqrt(2),(z-y)/sqrt(2))
+end
 
 function update_trajectory_plot!(plot, result)
     (; paths, endpoints, endpoint_markers, axis, grating) = plot
@@ -1116,9 +1140,11 @@ function update_trajectory_plot!(plot, result)
     limits!(axis, map(r -> (-r,r),radii)...)
 end
 
-function trajectory_axis(layout, count; positions_only=Observable(false), replaying=Observable(false), grating=false)
-    labels = grating ? ("u = x (µm)", "v = (y + z) / √2 (µm)", "w = (z − y) / √2 (µm)") :
-                       ("x (µm)", "y (µm)", "z (µm)")
+function trajectory_axis(layout, count; positions_only=Observable(false), replaying=Observable(false),
+                         grating=false, cooling_frame=false)
+    labels = grating ? ("u · grating 1 (µm)", "v · gratings (2 + 3)/√2 (µm)", "w · gratings (3 − 2)/√2 (µm)") :
+             cooling_frame ? ("x · cooling axis 1 (µm)", "y · cooling axis 2 (µm)", "z · cooling axis 3 (µm)") :
+                             ("x (µm)", "y (µm)", "z (µm)")
     axis = Axis3(layout; xlabel=labels[1], ylabel=labels[2], zlabel=labels[3],
                  title="$count atom trajectories", aspect=:data, zoommode=:center)
     # Re-anchor the 3D view to the central site on scroll.
@@ -1153,7 +1179,7 @@ end
 """Plot atom paths in three dimensions, in micrometres."""
 function plot_trajectories_3d(result)
     figure = Figure(size=(950, 800))
-    plot = trajectory_axis(figure[1, 1], result.config.atom_count;grating=result.config.geometry===:transverse)
+    plot = trajectory_axis(figure[1, 1], result.config.atom_count;cooling_frame=result.config.geometry===:transverse)
     update_trajectory_plot!(plot, result)
     return figure
 end
@@ -1209,7 +1235,13 @@ function plot_populations(result)
     end
     axislegend(ground; position=:rt)
     axislegend(excited; position=:rt)
-    note = isnothing(result.population_history) ? "Recorded state counts" : "Expected laboratory mF counts from recorded spinors"
+    note = if isnothing(result.population_history)
+        "Recorded state counts"
+    elseif result.config.geometry===:transverse
+        "Expected mF counts in the original grating-frame magnetic basis"
+    else
+        "Expected laboratory mF counts from recorded spinors"
+    end
     if !isnothing(result.config.auxiliary_loss)
         loss = Axis(figure[3,1]; xlabel="Time (ms)",ylabel="Cumulative events")
         excited.xlabelvisible[] = false
@@ -1238,7 +1270,7 @@ function trajectory_viewer(; total_steps=25_000, show_populations=display, show_
     replay = Button(display_controls[1, 3]; label=replay_label)
     replay_time = Label(display_controls[1, 4], ""; width=110)
     cartesian_plot = trajectory_axis(figure[2,1],count;positions_only=positions_only.active,replaying)
-    transverse_plot = trajectory_axis(figure[2,1],count;positions_only=positions_only.active,replaying,grating=true)
+    transverse_plot = trajectory_axis(figure[2,1],count;positions_only=positions_only.active,replaying,cooling_frame=true)
     plot = Ref{NamedTuple}(cartesian_plot)
     transverse_plot.axis.blockscene.visible[] = false
     transverse_plot.axis.scene.visible[] = false
@@ -1417,10 +1449,12 @@ function trajectory_viewer(; total_steps=25_000, show_populations=display, show_
             repump_beam = if metastable_repumping
                 power,waist,detuning = parse.(Float64,split(repump_settings.displayed_string[],','))
                 direction_text = strip(repump_direction.displayed_string[])
-                direction = lowercase(direction_text) == "up" ? repump_up(run_gravity) :
+                direction = lowercase(direction_text) == "up" ? nothing :
                             Tuple(parse.(Float64,split(direction_text,',')))
-                RepumpBeam(; power=1e-3power,waist=1e-3waist,detuning=1e6detuning,direction,
-                            polarization=repump_polarization.selection[])
+                params = (;power=1e-3power,waist=1e-3waist,detuning=1e6detuning,
+                          polarization=repump_polarization.selection[])
+                isnothing(direction) ? default_repump_beam(run_gravity,mode===:transverse;params...) :
+                    RepumpBeam(;direction,params...)
             else
                 nothing
             end

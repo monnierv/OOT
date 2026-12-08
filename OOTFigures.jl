@@ -1,5 +1,7 @@
-# julia -t auto OOTFigures.jl force [output.pdf]
-# julia -t auto OOTFigures.jl trajectory [output.pdf]
+# julia -t auto OOTFigures.jl force [output.png]
+# julia -t auto OOTFigures.jl trajectory [output.png]
+# julia OOTFigures.jl transverse [output-directory]
+# julia OOTFigures.jl polarizability [output-directory]
 if !isdefined(@__MODULE__, :OOT2DVisualizer)
     include(joinpath(@__DIR__, "OOT2DVisualizer.jl"))
 end
@@ -7,12 +9,23 @@ end
 module OOTFigures
 
 using CairoMakie
-using LinearAlgebra: norm
+using LinearAlgebra: dot, norm
 using Random: RandomDevice, Xoshiro
 import ..OOT2DVisualizer as Viewer
 import ..OOT
 
-export grating_force_figure, trajectory_run
+export grating_force_figure, trajectory_run, transverse_figures
+
+const Physics = OOT.OOTPhysics
+const Polarizability = OOT.PolarizabilityExplorer
+
+function save_figure(path,fig)
+    if lowercase(splitext(path)[2]) == ".png"
+        save(path,fig;backend=CairoMakie,px_per_unit=4)
+    else
+        save(path,fig;backend=CairoMakie)
+    end
+end
 
 function figure_config(p; kwargs...)
     cooling_waist = 1e-3*p.cooling_waist_mm
@@ -26,22 +39,25 @@ function figure_config(p; kwargs...)
 end
 
 """
-    grating_force_figure(; levels=49, show_sites=true, config=Viewer.dressed_baseline(), heading=nothing)
+    grating_force_figure(; levels=97, show_sites=true, config=Viewer.dressed_baseline(),
+                           heading=nothing, display_plane=:grating)
 
 Render the tensor-on scattering force at rest and the bluest coupled cooling
-line using the same dressed-state calculation and grating plane as the 2D viewer.
+line using the 2D viewer's grating plane or its Cartesian xz slice.
 """
-function grating_force_figure(; levels=49, show_sites=true, config=Viewer.dressed_baseline(), heading=nothing)
+function grating_force_figure(; levels=97, show_sites=true, config=Viewer.dressed_baseline(),
+                               heading=nothing, display_plane=:grating)
     levels >= 2 || throw(ArgumentError("levels must be at least 2"))
+    display_plane in (:grating,:cartesian) || throw(ArgumentError("invalid display plane"))
     sites = Viewer.dressed_sites(config, true)
-    plane = Viewer.site_display_plane(sites, Viewer.central_noise_widths(config.pairs), :grating)
+    plane = Viewer.site_display_plane(sites, Viewer.central_noise_widths(config.pairs), display_plane)
     panel = Viewer.dressed_plane_panel(config, true, sites, plane, levels)
 
     fig = Figure(size=(1250, 560))
     u_label, v_label = map(s -> replace(s, " · " => "\n"), plane.labels)
-    force_axis = Axis(fig[1, 1]; title="Scattering force · tensor on",
+    force_axis = Axis(fig[1, 1]; title="Scattering force",
                       xlabel=u_label, ylabel=v_label, aspect=DataAspect())
-    detuning_axis = Axis(fig[1, 3]; title="Bluest coupled line · tensor on",
+    detuning_axis = Axis(fig[1, 3]; title="Bluest coupled line",
                          xlabel=u_label, ylabel=v_label, aspect=DataAspect())
     peak = max(eps()*1e-24, maximum(norm, panel.forces))
     force_plot = heatmap!(force_axis, panel.u, panel.v, norm.(panel.forces).*1e24;
@@ -50,7 +66,7 @@ function grating_force_figure(; levels=49, show_sites=true, config=Viewer.dresse
 
     ids = 1:max(1, levels÷12):levels
     origins = [Point2f(panel.u[i], panel.v[j]) for i in ids for j in ids]
-    scale = 0.07e6*minimum(plane.bounds)/peak
+    scale = 0.08e6*minimum(plane.bounds)/peak
     directions = [Vec2f((scale.*panel.forces[i,j])...) for i in ids for j in ids]
     arrows2d!(force_axis, origins, directions; color=:white)
 
@@ -76,6 +92,147 @@ function grating_force_figure(; levels=49, show_sites=true, config=Viewer.dresse
 
     isnothing(heading) || Label(fig[0, 1:4], heading; font=:bold)
     return fig
+end
+
+function field_geometry_figure(config=OOT.initialize_oot(;geometry=:transverse); levels=321)
+    fig = Figure(size=(1040,535))
+    geometry = Axis3(fig[1,1]; xlabel="x", ylabel="y", zlabel="z", aspect=(1,1,1),
+                     title="Cooling axes and auxiliary beams")
+    for axis in Physics.COOLING_AXES_3D
+        lines!(geometry,[Point3f((-1 .* axis)...),Point3f(axis...)];color=:gray55,linestyle=:dash)
+    end
+    for (pair,color) in zip(config.trap.pairs,(:firebrick,:royalblue,:forestgreen))
+        for direction in Physics.beam_geometry(pair).directions
+            lines!(geometry,[Point3f(0,0,0),Point3f(direction...)];color,linewidth=3)
+        end
+    end
+    Label(fig[2,1],"Dashed: cooling beams   ·   Solid: auxiliary beams";fontsize=14)
+
+    extent = 2e6*OOT.well_half_width(config)
+    xs = range(-extent,extent;length=levels)
+    field = [OOT.trap_observables((1e-6x,0.,1e-6z),config.trap).excited for x in xs,z in xs]
+    magnitude = map(s->norm(s.field)*1e6,field)
+    panel = GridLayout(fig[1,2])
+    ax = Axis(panel[1,1];title="Fictitious field magnitude",xlabel="x (µm)",ylabel="z (µm)",aspect=DataAspect())
+    heat = heatmap!(ax,xs,xs,magnitude)
+    Colorbar(panel[1,2],heat;label="µT")
+    Label(fig[2,2],"Excited ³P₁ manifold  ·  y = 0  ·  Cartesian cooling coordinates";fontsize=14)
+    return fig
+end
+
+function transverse_stark_figure(; waist=100e-6, levels=481)
+    power = OOT.TRANSVERSE_POWER*(waist/OOT.TRANSVERSE_WAIST)^2
+    config = OOT.initialize_oot(;geometry=:transverse,auxiliary_waist=waist,auxiliary_power=power)
+    u = Physics.to_cooling_frame((1.,0.,0.))
+    v = Physics.to_cooling_frame((0.,1/sqrt(2),1/sqrt(2)))
+    xs = range(-110.,110.;length=levels)
+    field = [OOT.trap_observables(1e-6 .* (x .* u .+ y .* v),config.trap).excited.field for x in xs,y in xs]
+    level = config.trap.excited
+    scale = level.gF*Physics.MU_B*level.F/(1e3*Physics.HPLANCK)
+    maps = (scale.*norm.(field),scale.*map(b->dot(b,u),field),scale.*map(b->dot(b,v),field))
+    fig = Figure(size=(1450,510))
+    for (j,title) in enumerate(("Local-field stretched branch","Quantization axis +u","Quantization axis +v"))
+        panel = GridLayout(fig[1,j])
+        ax = Axis(panel[1,1];title,xlabel="u · grating 1 (µm)",
+                  ylabel="v · (gratings 2 + 3)/√2 (µm)",aspect=DataAspect())
+        peak = maximum(abs,maps[j])
+        heat = heatmap!(ax,xs,xs,maps[j];colormap=j==1 ? :viridis : :balance,
+                       colorrange=(j==1 ? 0. : -peak,peak))
+        Colorbar(panel[1,2],heat;label="ΔEᵛ/h (kHz)")
+    end
+    Label(fig[2,1:3],"³P₁ · F = 3/2, mF = +3/2   |   $(round(Int,1e6waist)) µm auxiliary waist   |   10 mrad half-angle")
+    return fig
+end
+
+function single_atom_trapping_figure(; seed=5318)
+    config = OOT.initialize_oot(;geometry=:transverse,atom_count=1,total_steps=2500,record_interval=2)
+    result = OOT.simulate(config;rng=Xoshiro(seed))
+    position = only(result.trajectories)
+    velocity = only(result.momentum_history)
+    times_ms = 1e3 .* only(result.times)
+    timerange = (0.,last(times_ms))
+    points = [Point3f((1e6 .* p)...) for p in position]
+    fig = Figure(size=(1230,550))
+    ax = Axis3(fig[1,1];title="Single trapped atom",xlabel="x (µm)",ylabel="y (µm)",
+               zlabel="z (µm)",aspect=:data)
+    phase = Axis(fig[1,2];title="Phase space",xlabel="z (µm)",ylabel="v𝓏 (mm/s)")
+    style = (;color=times_ms,colorrange=timerange,colormap=:viridis,linewidth=1.6)
+    path = lines!(ax,points;style...)
+    lines!(phase,[p[3] for p in points],[1e3*p[3]/config.mass for p in velocity];style...)
+    scatter!(ax,[Point3f(0,0,0)];color=:crimson,marker=:xcross,markersize=13)
+    scatter!(phase,[0.],[0.];color=:crimson,marker=:xcross,markersize=13,label="Trap center")
+    axislegend(phase;position=:rt)
+    Colorbar(fig[1,3],path;label="Time (ms)")
+    return (;fig,result)
+end
+
+function transverse_figures(folder=joinpath(@__DIR__,"figures"))
+    mkpath(folder)
+    trapping = single_atom_trapping_figure()
+    only(trapping.result.sustained_containment) || error("The illustration seed left the central well")
+    waist = 100e-6
+    power = OOT.TRANSVERSE_POWER*(waist/OOT.TRANSVERSE_WAIST)^2
+    narrow = OOT.initialize_oot(;geometry=:transverse,auxiliary_waist=waist,auxiliary_power=power)
+    narrow_model = Viewer.dressed_baseline(narrow)
+    files = ("transverse_cartesian_field_geometry.png" => field_geometry_figure(),
+             "transverse_cartesian_grating_force.png" => grating_force_figure(),
+             "transverse_cartesian_grating_force_100um.png" => grating_force_figure(;config=narrow_model),
+             "transverse_scattering_force_xz_100um.png" => grating_force_figure(;config=narrow_model,
+                 display_plane=:cartesian,heading="Cartesian xz plane · y = 0"),
+             "transverse_vector_stark_shift_grating_plane_100um.png" => transverse_stark_figure(),
+             "transverse_cartesian_confinement.png" => trapping.fig)
+    for (name,fig) in files
+        path = joinpath(folder,name)
+        save_figure(path,fig)
+        println(abspath(path))
+    end
+end
+
+function polarizability_figures(folder=joinpath(@__DIR__,"figures"))
+    ground = OOT.GROUND_POLARIZABILITY_MODEL
+    excited = OOT.COOLING_VECTOR_TENSOR_MODEL
+    au = Polarizability.AU_POLARIZABILITY
+    cutoff = Polarizability.DEFAULT_EXCLUSION_HZ
+    broad = Figure(size=(1050,550))
+    ax = Axis(broad[1,1]; title="Vector polarizability of ¹⁷¹Yb", xlabel="Vacuum wavelength (nm)",
+              ylabel="Vector polarizability (a.u.)", yscale=Makie.Symlog10(0.1))
+    hlines!(ax,[0.];color=:gray70,linewidth=1)
+    for (model,label,color) in ((ground,"¹S₀ · F = 1/2",:royalblue),
+                                (excited,"³P₁ · F = 3/2",:firebrick))
+        xs = Polarizability.wavelength_grid(350.,2000.,model.terms,cutoff)
+        values = [Polarizability.vector_polarizability(model.vector,x)/au for x in xs]
+        lines!(ax,xs,values;label,color,linewidth=2)
+    end
+    xlims!(ax,350.,2000.)
+    axislegend(ax;position=:rt)
+    Label(broad[2,1],"Signed logarithmic scale outside ±0.1 a.u.  ·  100 MHz excluded on either side of resonances";fontsize=14)
+
+    zoom = Figure(size=(1050,550))
+    ax = Axis(zoom[1,1];title="³P₁ (F = 3/2) polarizabilities near ³D₂",
+              xlabel="Vacuum wavelength (nm)",ylabel="Polarizability (a.u.)",
+              yscale=Makie.Symlog10(1e3),xtickformat=values->string.(round.(values;digits=3)))
+    lo,hi = 1479.24,1479.84
+    xs = Polarizability.wavelength_grid(lo,hi,excited.terms,cutoff)
+    response = Polarizability.polarizabilities.(Ref(excited),xs)
+    hlines!(ax,[0.];color=:gray70,linewidth=1)
+    for (component,color) in ((:scalar,:royalblue),(:vector,:firebrick),(:tensor,:forestgreen))
+        values = [getproperty(value,component)/au for value in response]
+        lines!(ax,xs,values;label=uppercasefirst(string(component)),color,linewidth=2)
+    end
+    line = only(l for l in OOT.YB171.lines if l.from_manifold==3 && l.to_manifold==7)
+    poles = [2π*Physics.C0*1e9/abs(t.omega) for t in excited.terms if t.line_id==line.id]
+    vlines!(ax,poles;color=:gray50,linestyle=:dash,linewidth=1,label="³D₂ hyperfine resonances")
+    xlims!(ax,lo,hi)
+    axislegend(ax;position=:rt)
+    Label(zoom[2,1],"Signed logarithmic scale outside ±1,000 a.u.  ·  100 MHz excluded on either side of resonances";fontsize=14)
+
+    mkpath(folder)
+    for (name,fig) in (("yb171_vector_polarizability_broad.png",broad),
+                       ("yb171_3p1_polarizability_near_3d2.png",zoom))
+        path = joinpath(folder,name)
+        save_figure(path,fig)
+        println(abspath(path))
+    end
 end
 
 """Run a transverse trajectory figure using the units shown in the parameter window."""
@@ -120,7 +277,7 @@ function figure_parameters(mode)
         return (; common..., waists=("Auxiliary waist radii (µm, comma-separated)", "100, 1600"),
             aux_waist_um=("Reference auxiliary waist (µm)", 1e6*OOT.TRANSVERSE_WAIST),
             aux_power_mW=("Auxiliary power per beam at reference waist (mW)", auxiliary_power),
-            levels=("Grid points per axis", 49))
+            levels=("Grid points per axis", 97))
     end
     return (; common..., aux_waist_um=("Auxiliary waist radius (µm)", 1e6*OOT.TRANSVERSE_WAIST),
         aux_power_mW=("Auxiliary power per beam (mW)", auxiliary_power),
@@ -155,7 +312,7 @@ function parameter_window(gl, mode, output)
     screens = []
     function present(fig, path)
         mkpath(dirname(abspath(path)))
-        save(path, fig; backend=CairoMakie)
+        save_figure(path,fig)
         push!(screens, display(gl.Screen(; title=basename(path)), fig))
         println(abspath(path))
     end
@@ -171,13 +328,13 @@ function parameter_window(gl, mode, output)
             if mode === :trajectory
                 run_result = trajectory_run(p; repump=repump_menu.selection[],
                     progress=(n,total)->(status.text[]="Simulating: $n / $total steps"))
-                path = isnothing(output) ? joinpath(@__DIR__, "figures", "trajectory_$(run_result.seed).pdf") : output
+                path = isnothing(output) ? joinpath(@__DIR__, "figures", "trajectory_$(run_result.seed).png") : output
                 present(run_result.fig, path)
             else
                 waists = parse.(Float64, split(p.waists, ','))
                 all(w->isfinite(w) && w>0, (p.aux_waist_um,waists...)) ||
                     throw(ArgumentError("auxiliary waist radii must be positive and finite"))
-                path = isnothing(output) ? joinpath(@__DIR__, "figures", "grating_force_tensor.pdf") : output
+                path = isnothing(output) ? joinpath(@__DIR__, "figures", "grating_force_tensor.png") : output
                 stem, extension = splitext(path)
                 for waist in unique(waists)
                     variant = merge(p, (; aux_waist_um=waist, aux_power_mW=p.aux_power_mW*(waist/p.aux_waist_um)^2))
@@ -208,9 +365,15 @@ end
 end # module
 
 if abspath(PROGRAM_FILE) == @__FILE__
-    1 <= length(ARGS) <= 2 && first(ARGS) in ("force", "trajectory") ||
-        error("Usage: julia OOTFigures.jl {force|trajectory} [output.pdf]")
-    import GLMakie
-    GLMakie.activate!()
-    OOTFigures.parameter_window(GLMakie, Symbol(first(ARGS)), get(ARGS, 2, nothing))
+    1 <= length(ARGS) <= 2 && first(ARGS) in ("force", "trajectory", "transverse", "polarizability") ||
+        error("Usage: julia OOTFigures.jl {force|trajectory} [output.png], or OOTFigures.jl {transverse|polarizability} [output-directory]")
+    if first(ARGS) == "transverse"
+        OOTFigures.transverse_figures(ARGS[2:end]...)
+    elseif first(ARGS) == "polarizability"
+        OOTFigures.polarizability_figures(ARGS[2:end]...)
+    else
+        import GLMakie
+        GLMakie.activate!()
+        OOTFigures.parameter_window(GLMakie, Symbol(first(ARGS)), get(ARGS, 2, nothing))
+    end
 end

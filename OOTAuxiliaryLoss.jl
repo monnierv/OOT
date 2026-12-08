@@ -45,6 +45,7 @@ function auxiliary_light(pair,position)
     omega = 2π*C0/beam.wavelength
     phase = (omega/C0)*dot(k1 .- k2,offset)+beam.phase
     field = collect(sqrt(i1).*e1 .+ (sqrt(i2)*cis(-phase)).*e2)
+    OOTPhysics.rotated_grating(pair) && (field = collect(OOTPhysics.to_grating_frame(field)))
     polarization = map(u->dot(u,field),LAB_SPHERICAL)
     return omega,polarization
 end
@@ -119,5 +120,6 @@ function auxiliary_decay_event(rng,model,pairs,position,psi)
     k = (directions[1].+directions[2])./2
     incoming_recoil = (OOTPhysics.HBAR*omega/C0).*k
     outgoing_recoil = (-OOTPhysics.HBAR*outgoing/C0).*emission_direction(rng,2rand(rng)-1)
+    OOTPhysics.rotated_grating(pair) && (outgoing_recoil = OOTPhysics.to_cooling_frame(outgoing_recoil))
     return (;level,incoming_recoil,outgoing_recoil)
 end

@@ -6,6 +6,40 @@ include("OOT.jl")
 using .OOT
 using .OpticalPhysics
 
+@testset "Transverse Cartesian cooling frame" begin
+    P = OOT.OOTPhysics
+    Q = P.TRANSVERSE_Q
+    @test Q' * Q ≈ Matrix{Float64}(I,3,3)
+    @test det(Q) ≈ 1
+    c = initialize_oot(;geometry=:transverse,gravity=-9.81)
+    @test map(l->l.propagation_axis,c.molasses_lasers) ==
+          (P.X_AXIS,P.X_AXIS,P.Y_AXIS,P.Y_AXIS,P.Z_AXIS,P.Z_AXIS)
+    @test collect(OOT.gravity_vector(c)) ≈ Q' * [-9.81,0.,0.]
+    trap = c.trap
+    old_pairs = map(trap.pairs) do pair
+        i = P.grating_index(pair)
+        P.MirroredBeamPair(pair.beam,P.TRANSVERSE_AXES[i],P.TRANSVERSE_BISECTORS[i]./sqrt(2),pair.center)
+    end
+    r = (7e-6,11e-6,-9e-6)
+    r_new = P.to_cooling_frame(r)
+    for (a,b) in zip(old_pairs,trap.pairs)
+        @test all(isapprox.(collect.(P.beam_geometry(b).directions),map(v->Q'*collect(v),P.beam_geometry(a).directions)))
+        @test all(isapprox.(collect.(P.beam_geometry(b).polarizations),map(v->Q'*collect(v),P.beam_geometry(a).polarizations)))
+        @test P.pair_spin(a,r...).intensity ≈ P.pair_spin(b,r_new...).intensity
+    end
+    g,e = P.DEFAULT_GROUND,trap.excited
+    a = P.evaluate(old_pairs,g,e,r...;pair_responses=trap.pair_responses).excited
+    b = P.evaluate(trap.pairs,g,e,r_new...;pair_responses=trap.pair_responses).excited
+    G(f) = hcat(collect.((f.field_gradx,f.field_grady,f.field_gradz))...)
+    @test collect(b.field) ≈ Q' * collect(a.field)
+    @test G(b) ≈ Q' * G(a) * Q
+    old_H = OOT.transverse_hamiltonians(old_pairs,trap.pair_responses,r,true)
+    new_H = OOT.local_stark_hamiltonians(r_new,trap)
+    @test all(isapprox.(new_H,old_H))
+    old_loss = OOT.auxiliary_scattering_operator(OOT.auxiliary_loss_model(),old_pairs,r)
+    @test OOT.auxiliary_scattering_operator(OOT.auxiliary_loss_model(),trap.pairs,r_new) ≈ old_loss
+end
+
 @testset "Circular Stark shift agrees with explicit E1 perturbation theory" begin
     P = OOT.OOTPhysics
     explorer = OOT.PolarizabilityExplorer

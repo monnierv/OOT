@@ -19,11 +19,11 @@ PathNoise() = PathNoise(false,0,0.,0.,0.,0.,60.,0.,0.)
 function shifted_paths(pairs, common_nm, mismatch_nm, axis=0)
     map(pairs) do pair
         pair isa OOTPhysics.MirroredBeamPair || return pair
-        axis != 0 && iszero(pair.grating[axis]) && return pair
+        axis != 0 && OOTPhysics.grating_index(pair)!=axis && return pair
         beam = pair.beam
         # The mismatch is the difference between the two mirrored gratings.
         # Split it symmetrically, so its mean cannot translate the grating.
-        side = sum(pair.propagation)
+        side = sum(OOTPhysics.grating_components(pairs,pair.propagation))
         phase = beam.phase + (2π*1e-9/beam.wavelength)*(common_nm + side*mismatch_nm/2)
         shifted = BeamPair(; beam.wavelength,beam.powers,beam.waists,beam.half_angle,phase, beam.center, beam.orientation, beam.p_forward, beam.matched)
         OOTPhysics.MirroredBeamPair(shifted,pair.grating,pair.propagation,pair.center)
@@ -83,7 +83,7 @@ end
 
 function central_noise_widths(pairs)
     return ntuple(3) do i
-        k = findfirst(p->!iszero(p.grating[i]),pairs)
+        k = findfirst(p->OOTPhysics.grating_index(p)==i,pairs)
         isnothing(k) && return 0.
         beam = pairs[k].beam
         iszero(beam.half_angle) ? 0. : beam.wavelength/(4sin(beam.half_angle))
@@ -94,12 +94,12 @@ function central_noise_points(pairs,is3d)
     widths = central_noise_widths(pairs)
     axis(i) = widths[i] == 0 || (!is3d && i==2) ? (0.,) :
               range(-widths[i],widths[i];length=is3d ? 11 : 23)
-    return Iterators.product(axis(1),axis(2),axis(3))
+    return (OOTPhysics.grating_position(pairs,u) for u in Iterators.product(axis(1),axis(2),axis(3)))
 end
 
 function central_noise_equilibrium(pairs,g,e,cooling,baseline,widths)
     origin = baseline.position
-    within(eq) = all(isfinite,eq.position) && all(abs.(eq.position-origin) .<= widths .+ 1e-12)
+    within(eq) = all(isfinite,eq.position) && all(abs.(length(origin)==3 ? OOTPhysics.grating_components(pairs,eq.position-origin) : eq.position-origin) .<= widths .+ 1e-12)
     primary = path_equilibrium(pairs,g,e,cooling;guess=origin)
     within(primary) && primary.stable && return primary
     fallback = within(primary) ? primary : (; position=fill(NaN,length(origin)),
@@ -108,7 +108,7 @@ function central_noise_equilibrium(pairs,g,e,cooling,baseline,widths)
     # starting points within the same cell. This is a finite search.
     for seed in Iterators.product(((-0.75w,0.,0.75w) for w in widths)...)
         all(iszero,seed) && continue
-        root = path_equilibrium(pairs,g,e,cooling;guess=origin .+ collect(seed))
+        root = path_equilibrium(pairs,g,e,cooling;guess=origin .+ collect(length(origin)==3 ? OOTPhysics.grating_position(pairs,seed) : seed))
         within(root) || continue
         root.stable && return root
         all(isfinite,fallback.position) || (fallback=root)

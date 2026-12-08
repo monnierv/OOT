@@ -53,6 +53,13 @@ function transverse_hamiltonians(pairs,responses,position,tensor_enabled)
         tensor_enabled && (Q .+= alpha[2].tensor .* OOTPhysics.polarization_quadrupole((pair,),position))
     end
     scale = -1/(2C0*OOTPhysics.EPS0*OOTPhysics.HBAR)
+    # The local spinors retain the original grating-frame magnetic basis.
+    # Express spatial spin and polarization tensors in that basis.
+    if OOTPhysics.rotated_gratings(pairs)
+        vector = map(OOTPhysics.to_grating_frame,vector)
+        R = OOTPhysics.TRANSVERSE_Q
+        Q = R*Q*R'
+    end
     for (i,F,operators) in ((1,0.5,GROUND_SPIN),(2,1.5,COOLING_SPIN))
         vector_scale = OOTPhysics.vector_stark_scale(F)/OOTPhysics.HBAR
         for j in axes(H[i],1)

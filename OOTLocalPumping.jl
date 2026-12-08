@@ -16,11 +16,12 @@ const LAB_AXES = ((1.,0.,0.), (0.,1.,0.), (0.,0.,1.))
 const LAB_SPHERICAL = (ComplexF64[1,-im,0]/sqrt(2), ComplexF64[0,0,1],
                        ComplexF64[-1,-im,0]/sqrt(2))
 
-function cooling_dipole(laser)
+function cooling_dipole(laser; transverse=false)
     helicity = laser.polarization === RIGHT_CIRCULAR ? 1 : -1
     # Helicity is referenced to the stored positive axis for both beam directions.
     # +1 uses u+i v (σ⁺ about that axis), with v = axis × u.
     a = collect(laser.propagation_axis)
+    transverse && (a = collect(OOTPhysics.to_grating_frame(a)))
     arbitrary = LAB_AXES[mod1(laser.axis+1,3)]
     if abs(dot(a,arbitrary))>0.95
         arbitrary = LAB_AXES[argmin(abs.(a))]
@@ -34,7 +35,7 @@ end
 struct LocalPumping{N}
     dipoles::NTuple{N,Matrix{ComplexF64}}
 end
-LocalPumping(beams) = LocalPumping(map(cooling_dipole,beams))
+LocalPumping(beams; transverse=false) = LocalPumping(map(l->cooling_dipole(l;transverse),beams))
 
 function local_stark_hamiltonians(position, trap)
     Hg, He = zeros(ComplexF64,2,2), zeros(ComplexF64,4,4)
@@ -155,12 +156,18 @@ function sample_quantum_jump(rng, evolution, jumps, psi, remaining)
 end
 
 function stark_derivatives(position,trap; dx=1e-7)
-    return ntuple(3) do axis
-        offset = dx .* LAB_AXES[axis]
+    rotated = !isnothing(trap) && OOTPhysics.rotated_gratings(trap.pairs)
+    axes = rotated ? map(OOTPhysics.to_cooling_frame,LAB_AXES) : LAB_AXES
+    derivatives = ntuple(3) do axis
+        offset = dx .* axes[axis]
         plus = local_stark_hamiltonians(position .+ offset,trap)
         minus = local_stark_hamiltonians(position .- offset,trap)
         map((a,b)->(a-b)/(2dx),plus,minus)
     end
+    rotated || return derivatives
+    # Keep the same physical finite-difference stencil, then express the
+    # derivative vector in cooling coordinates.
+    return ntuple(i -> ntuple(m -> sum(j -> axes[j][i]*derivatives[j][m],1:3),2),3)
 end
 
 function spinor_force(psi, derivatives, gravity)
@@ -197,7 +204,7 @@ function local_pumping_step(position,momentum,psi,config,rng; duration=config.ti
     H = local_stark_hamiltonians(position,config.trap)
     dressed = map(A -> eigen(Hermitian(A)),H)
     derivatives = config.occupied_force ? stark_derivatives(position,config.trap) : nothing
-    gravity = (config.mass*config.gravity,0.,0.)
+    gravity = config.mass .* gravity_vector(config)
     remaining = duration
     spontaneous = stimulated = 0
     excited_dwell = hazard = 0.0
@@ -255,7 +262,11 @@ function local_pumping_step(position,momentum,psi,config,rng; duration=config.ti
         end
         spontaneous += excited && index>length(induced)
         stimulated += excited && index<=length(induced)
-        momentum = momentum .+ local_scattering_recoil(rng,config.molasses_lasers,excited,index,length(induced))
+        recoil = local_scattering_recoil(rng,config.molasses_lasers,excited,index,length(induced))
+        if config.geometry===:transverse && excited && index>length(induced)
+            recoil = OOTPhysics.to_cooling_frame(recoil)
+        end
+        momentum = momentum .+ recoil
     end
     return position,momentum,psi,spontaneous,stimulated,excited_dwell,hazard,shelf_density,dark
 end

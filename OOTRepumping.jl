@@ -6,6 +6,7 @@ const REPUMP_LINEWIDTH = 8.47e7  # user-specified total Γ, not a partial A
 # Porsev et al., Tables 3–4, https://arxiv.org/abs/physics/9810011
 const REPUMP_UPPER_HFS = -732.5e6 * (3957.833e6 / -1094.0e6)
 
+repump_up(gravity::Tuple) = iszero(norm(gravity)) ? (1.,0.,0.) : gravity ./ -norm(gravity)
 repump_up(gravity) = (gravity > 0 ? -1.0 : 1.0, 0.0, 0.0)
 
 """496.83 nm repumper. Power (W), 1/e² radius (m), and detuning (Hz)
@@ -54,6 +55,17 @@ struct RepumpBeam
     end
 end
 
+function default_repump_beam(gravity,transverse;kwargs...)
+    if !transverse
+        return RepumpBeam(;direction=repump_up(gravity),kwargs...)
+    end
+    reference_gravity = gravity isa Tuple ? OOTPhysics.to_grating_frame(gravity) : gravity
+    beam = RepumpBeam(;direction=repump_up(reference_gravity),kwargs...)
+    rotate = OOTPhysics.to_cooling_frame
+    return RepumpBeam(;beam.power,beam.waist,beam.detuning,beam.linewidth,beam.upper_hfs,beam.other_branching,
+                       direction=rotate(beam.direction),polarization=rotate(beam.polarization))
+end
+
 struct RepumpLevel
     manifold::Symbol
     two_f::Int
@@ -87,7 +99,7 @@ function dipole_branch(Jl,Ju,l,u)
     return (2Ju+1)*(2fl+1)*(2fu+1)*abs2(Float64(w))*abs2(Float64(c))
 end
 
-function RepumpModel(beam::RepumpBeam)
+function RepumpModel(beam::RepumpBeam;transverse=false)
     atom = YB171
     p1,p2 = (only(m for m in atom.manifolds if m.id==i) for i in (3,4))
     separation = only(l.freq for l in atom.lines if l.from_manifold==3 && l.to_manifold==7) -
@@ -105,7 +117,8 @@ function RepumpModel(beam::RepumpBeam)
     omega = centers[2]+offsets(reference,RepumpLevel(:D2,5,5),2,beam.upper_hfs,p2)+2π*beam.detuning
     omega > 0 || throw(ArgumentError("repumper frequency must be positive"))
     channels = Dict(l=>RepumpChannel[] for l in vcat(p1s,p2s,ds))
-    polarization = map(u->abs2(dot(u,beam.polarization)),LAB_SPHERICAL)
+    envelope = transverse ? OOTPhysics.to_grating_frame(beam.polarization) : beam.polarization
+    polarization = map(u->abs2(dot(u,envelope)),LAB_SPHERICAL)
     for (J,lower,levels) in ((1,p1,p1s),(2,p2,p2s)), u in ds, l in levels
         strength = dipole_branch(J,2,l,u)
         iszero(strength) && continue
@@ -178,10 +191,15 @@ function weighted_event(weights,rng)
 end
 
 function auxiliary_drift(position,momentum,dt,config)
-    gravity = config.gravity
-    position = position .+ momentum .* (dt/config.mass) .+ (gravity*dt^2/2,0.,0.)
-    momentum = momentum .+ (config.mass*gravity*dt,0.,0.)
+    gravity = gravity_vector(config)
+    position = position .+ momentum .* (dt/config.mass) .+ (dt^2/2).*gravity
+    momentum = momentum .+ (config.mass*dt).*gravity
     return position,momentum
+end
+
+function repump_recoil_direction(config,rng)
+    direction = emission_direction(rng,2rand(rng)-1)
+    return config.geometry===:transverse ? OOTPhysics.to_cooling_frame(direction) : direction
 end
 
 function auxiliary_dark_step(position,momentum,level,config,rng,stats;duration=config.time_step)
@@ -200,7 +218,7 @@ function auxiliary_dark_step(position,momentum,level,config,rng,stats;duration=c
     omega = cooling_line.freq+2π*Atom.hyperfine_energy(p1.A_hfs,0.,p1.two_j,level.two_f,1)
     recoil = OOTPhysics.HBAR*omega/C0
     stats.p1_decay_recoil_energy += recoil^2/(2config.mass)
-    m = m .- recoil .* emission_direction(rng,2rand(rng)-1)
+    m = m .- recoil .* repump_recoil_direction(config,rng)
     return p,m,destination,dt-wait
 end
 
@@ -223,7 +241,7 @@ function repump_step(position,momentum,level,config,rng;stats=nothing,duration=c
         event = channels[weighted_event(rates,rng)]
         if event.kind === :spontaneous
             recoil = OOTPhysics.HBAR*event.omega/C0
-            momentum = momentum .- recoil .* emission_direction(rng,2rand(rng)-1)
+            momentum = momentum .- recoil .* repump_recoil_direction(config,rng)
             if !isnothing(stats)
                 if level.manifold===:D2
                     stats.repump_spontaneous += 1

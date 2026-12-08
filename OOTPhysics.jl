@@ -127,7 +127,21 @@ end
 const TRANSVERSE_AXES = ((1.,0.,0.),(0.,1.,0.),(0.,0.,1.))
 const TRANSVERSE_BISECTORS = ((0.,1.,1.),(1.,0.,1.),(1.,1.,0.))
 const PAIR_OFFSETS_HZ = (80e6,100e6,120e6)
-const COOLING_AXES_3D = ((1.,1.,1.),(1.,-1.,0.),(1.,1.,-2.))
+const COOLING_AXES_3D = (X_AXIS,Y_AXIS,Z_AXIS)
+const TRANSVERSE_Q = [1/sqrt(3) 1/sqrt(2) 1/sqrt(6);
+                      1/sqrt(3) -1/sqrt(2) 1/sqrt(6);
+                      1/sqrt(3) 0. -2/sqrt(6)]
+to_cooling_frame(v) = ntuple(i -> sum(j -> TRANSVERSE_Q[j,i]*v[j],1:3),3)
+to_grating_frame(v) = ntuple(i -> sum(j -> TRANSVERSE_Q[i,j]*v[j],1:3),3)
+
+# Longitudinal gratings are Cartesian. Transverse gratings are the rotated
+# Cartesian triad. Return the original grating index in either case.
+rotated_grating(p::MirroredBeamPair) = isapprox(maximum(abs,to_grating_frame(p.grating)),1.;atol=1e-12,rtol=0.)
+rotated_grating(p) = false
+rotated_gratings(pairs) = any(rotated_grating,pairs)
+grating_index(p) = argmax(abs.(rotated_grating(p) ? to_grating_frame(p.grating) : p.grating))
+grating_components(pairs,v) = rotated_gratings(pairs) ? to_grating_frame(v) : Tuple(v)
+grating_position(pairs,v) = rotated_gratings(pairs) ? to_cooling_frame(v) : Tuple(v)
 
 function transverse_pairs(sources=DEFAULT_PAIRS;active_pairs=(1,2,3),y_half_angle=0.01,half_angle=nothing,power_scale=1.0,wavelength=nothing,waists=nothing)
     # The original UI's slots are x, z, y.
@@ -139,7 +153,8 @@ function transverse_pairs(sources=DEFAULT_PAIRS;active_pairs=(1,2,3),y_half_angl
         beam = BeamPair(; wavelength=shifted_wavelength,powers=power_scale .* p.powers,
                         waists=something(waists,p.waists),half_angle=angle,p.phase)
         bisector = TRANSVERSE_BISECTORS[i] ./ sqrt(2)
-        MirroredBeamPair(beam,TRANSVERSE_AXES[i],bisector,(p.center[1],0.,p.center[2]))
+        MirroredBeamPair(beam,to_cooling_frame(TRANSVERSE_AXES[i]),to_cooling_frame(bisector),
+                         to_cooling_frame((p.center[1],0.,p.center[2])))
     end
 end
 

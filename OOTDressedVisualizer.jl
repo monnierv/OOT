@@ -7,7 +7,7 @@ function dressed_baseline(simulation=OOT.initialize_oot(;geometry=:transverse))
     _,field = wavelength_field(pairs,alphas,g,e,(0.,0.,0.))
     gradient = field_gradient(field)
     beams = map(simulation.molasses_lasers) do laser
-        (; direction=collect(OOT.laser_direction(laser)),dipole=OOT.cooling_dipole(laser),
+        (; direction=collect(OOT.laser_direction(laser)),dipole=OOT.cooling_dipole(laser;transverse=true),
            laser)
     end
     return (; pairs,alphas,g,e,beams,R,gradient)
@@ -107,15 +107,17 @@ function dressed_equilibrium(config,tensor_enabled,widths; center=(0.,0.,0.), gu
         minimum(svdvals(J))>1e-26 || break
         step = J\F
         r = r .- step .* min(1.,minimum(widths)/(4norm(step)))
-        all(abs.(r.-center).<widths) || break
+        all(abs.(OOTPhysics.grating_components(config.pairs,r.-center)).<widths) || break
     end
     required && error("No central equilibrium found for tensor=$(tensor_enabled)")
     return nothing
 end
 
 function dressed_escape(config,r,axis,widths,tensor_enabled; center=(0.,0.,0.), nodes=201)
-    exit_distance = minimum((widths[i]-sign(axis[i])*(r[i]-center[i]))/abs(axis[i])
-                            for i in 1:3 if abs(axis[i])>1e-12)
+    components = OOTPhysics.grating_components(config.pairs,axis)
+    offset = OOTPhysics.grating_components(config.pairs,r.-center)
+    exit_distance = minimum((widths[i]-sign(components[i])*offset[i])/abs(components[i])
+                            for i in 1:3 if abs(components[i])>1e-12)
     xs = range(0.,exit_distance;length=nodes)
     projected = [dot(axis,dressed_response(config,r.+x.*axis,tensor_enabled).force) for x in xs]
     work = cumsum(-step(xs)/2 .* (projected[1:end-1]+projected[2:end]))/OOTPhysics.KB*1e6
@@ -135,7 +137,7 @@ function dressed_metrics(config,tensor_enabled; nodes=17)
     work = [dressed_escape(config,r,sign*axes[:,i],widths,tensor_enabled)
             for i in 1:3, sign in (-1,1)]
     grid_axes = map(w->range(-w,w;length=nodes),widths)
-    grid = [dressed_response(config,pos,tensor_enabled) for pos in Iterators.product(grid_axes...)]
+    grid = [dressed_response(config,OOTPhysics.grating_position(config.pairs,pos),tensor_enabled) for pos in Iterators.product(grid_axes...)]
     return (; r,J,D,stiffness=stiffness.values,axes,damping=diag(axes'*D*axes),
               growth=maximum(real,modes),coupled_growth=dressed_coupled_growth(config,r,tensor_enabled),work,
               force_error=norm(dressed_response(config,r,tensor_enabled).force),
@@ -151,7 +153,7 @@ function dressed_sites(config, tensor_enabled)
     widths = central_noise_widths(config.pairs)
     sites = NamedTuple[]
     for offset in Iterators.product(-1:1,-1:1,-1:1)
-        seed = (2 .* widths) .* offset
+        seed = OOTPhysics.grating_position(config.pairs,(2 .* widths) .* offset)
         r = dressed_equilibrium(config,tensor_enabled,widths;center=seed,required=false)
         isnothing(r) && continue
         any(s->norm(s.position.-r)<1e-8,sites) && continue
@@ -162,7 +164,7 @@ function dressed_sites(config, tensor_enabled)
 end
 
 function site_display_plane(sites,widths,mode)
-    origin = collect(first(sites).position)
+    origin = isempty(sites) ? zeros(3) : collect(first(sites).position)
     if mode===:cartesian
         return (;origin=zeros(3),axes=[1. 0.; 0. 0.; 0. 1.],
                 bounds=(widths[1],widths[3]),labels=("x (µm)","z (µm)"))
@@ -170,12 +172,17 @@ function site_display_plane(sites,widths,mode)
     # A [100]/[011] grating-lattice section includes sites with nonzero y
     # and z. Anchor it to the solved roots, including envelope displacements.
     neighbors = [collect(s.position)-origin for s in sites[2:end] if s.stable]
-    x_order = sort(neighbors;by=v->(-v[1]/norm(v),norm(v)))
-    first_dir = isempty(x_order) ? [1.,0.,0.] : normalize(first(x_order))
+    x_axis = collect(OOTPhysics.to_cooling_frame((1.,0.,0.)))
+    x_order = sort(neighbors;by=v->(-dot(x_axis,v)/norm(v),norm(v)))
+    first_dir = isempty(x_order) ? x_axis : normalize(first(x_order))
     others = filter(v->norm(cross(first_dir,v))/norm(v)>0.25,neighbors)
-    diagonal = [0.,1.,1.]/sqrt(2)
+    diagonal = collect(OOTPhysics.to_cooling_frame((0.,1.,1.)))./sqrt(2)
     sort!(others;by=v->(-dot(diagonal,v)/norm(v),norm(v)))
-    reference = isempty(others) ? (abs(first_dir[3])<0.9 ? [0.,0.,1.] : [0.,1.,0.]) : first(others)
+    reference = if isempty(others)
+        abs(dot(first_dir,diagonal)) < 0.9 ? diagonal : x_axis
+    else
+        first(others)
+    end
     second_dir = normalize(reference-dot(reference,first_dir)*first_dir)
     axes = hcat(first_dir,second_dir)
     normal = cross(first_dir,second_dir)
@@ -183,7 +190,7 @@ function site_display_plane(sites,widths,mode)
     bounds = ntuple(2) do i
         max(widths[i==1 ? 1 : 3],1.15*maximum(v->abs(dot(axes[:,i],v)),in_plane;init=0.))
     end
-    direction_label(name,v) = name * " (µm) · " * string(Tuple(round.(v;digits=3))) * " in lab (x,y,z)"
+    direction_label(name,v) = name * " (µm) · " * string(Tuple(round.(v;digits=3))) * " in cooling frame (x,y,z)"
     return (;origin,axes,bounds,labels=(direction_label("u",first_dir),direction_label("v",second_dir)))
 end
 

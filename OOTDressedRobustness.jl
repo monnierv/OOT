@@ -42,20 +42,21 @@ function dressed_robust_case(config,case; nodes=7,work_nodes=49)
     pairs = transverse_offsets(config.pairs,case.offsets,case.mismatch./100)
     perturbed = merge(config,(;pairs))
     widths = central_noise_widths(pairs)
-    center = ntuple(3) do i
-        p = only(filter(p->!iszero(p.grating[i]),pairs))
+    offset = ntuple(3) do i
+        p = only(filter(p->OOTPhysics.grating_index(p)==i,pairs))
         -case.offsets[i]*1e-9/(2sin(p.beam.half_angle))
     end
+    center = OOTPhysics.grating_position(pairs,offset)
     r = dressed_equilibrium(perturbed,true,widths;center,required=false)
     if isnothing(r)
         for direction in STATIC_AXIS_PATTERNS
-            guess = center .+ 0.5 .* direction .* widths
+            guess = center .+ OOTPhysics.grating_position(pairs,0.5 .* direction .* widths)
             r = dressed_equilibrium(perturbed,true,widths;center,guess,required=false)
             isnothing(r) || break
         end
     end
-    axes = map((c,w)->range(c-w,c+w;length=nodes),center,widths)
-    cell = [dressed_response(perturbed,p,true;detunings_only=true) for p in Iterators.product(axes...)]
+    axes = map(w->range(-w,w;length=nodes),widths)
+    cell = [dressed_response(perturbed,center .+ OOTPhysics.grating_position(pairs,p),true;detunings_only=true) for p in Iterators.product(axes...)]
     detuning = (minimum(first,cell),maximum(last,cell))
     if isnothing(r)
         missing3 = (NaN,NaN,NaN)

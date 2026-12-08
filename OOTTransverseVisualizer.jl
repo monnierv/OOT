@@ -15,13 +15,13 @@ const VIZ_QUADRUPOLES = [(a*b+b*a)/2 for a in VIZ_SPIN,b in VIZ_SPIN]
 
 function rebuild_pair(p;phase=p.beam.phase,powers=p.beam.powers)
     beam = p.beam
-    next = BeamPair(;beam.wavelength,powers,beam.waists,beam.half_angle,phase)
+    next = BeamPair(;beam.wavelength,powers,beam.waists,beam.half_angle,phase,beam.center,beam.orientation,beam.p_forward,beam.matched)
     return OOTPhysics.MirroredBeamPair(next,p.grating,p.propagation,p.center)
 end
 
 function transverse_offsets(pairs,offsets,mismatches)
     return map(pairs) do p
-        axis = findfirst(!iszero,p.grating)
+        axis = OOTPhysics.grating_index(p)
         phase = p.beam.phase+2π*1e-9*offsets[axis]/p.beam.wavelength
         p1,p2 = p.beam.powers
         # Transfer power within a pair, preserving its total irradiance budget.
@@ -167,7 +167,7 @@ function robustness_rows(comparison,g,e)
                     offsets = amount .* pattern
                     altered = if geometry===:mirrored
                         map(pairs) do p
-                            i = findfirst(!iszero,p.grating)
+                            i = OOTPhysics.grating_index(p)
                             if mode===:path
                                 delta = sum(p.propagation)>0 ? 2π*1e-9*offsets[i]/p.beam.wavelength : 0.
                                 rebuild_pair(p;phase=p.beam.phase+delta)
