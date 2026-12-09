@@ -1,0 +1,4 @@
+300 matched-seed tests, 198 events. All selected channels agree.
+Maximum jump time difference, s: 1.1138578551736519e-15
+Maximum spinor overlap defect: 2.0727863869751673e-13
+Cached cooling amplitudes versus shared operator, max relative: 2.6669099105372645e-16

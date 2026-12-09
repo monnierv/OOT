@@ -1,0 +1,16 @@
+Archive cycle-average gradient column 1, T/m: (-0.21318770224405345, 0.0, 0.0)
+Archive cycle-average gradient column 2, T/m: (0.0, -0.21318770224405345, 0.0)
+Archive cycle-average gradient column 3, T/m: (0.0, 0.0, 0.4263754044881069)
+phase 1 acceleration (-2093.90757589048, 270.38455056832896, -2633.357570283246) m/s², auxiliary rate 841465.7312991575 Hz
+phase 2 acceleration (-539.9202569661422, 2443.33802731307, -3250.2900413406137) m/s², auxiliary rate 847727.801857663 Hz
+phase 3 acceleration (-225.67719578159506, 270.7520597213217, -1398.215508796869) m/s², auxiliary rate 847826.1476327106 Hz
+phase 4 acceleration (-541.398838904279, 591.3104049798337, -762.3144169877671) m/s², auxiliary rate 860639.39898478 Hz
+phase 0 acceleration (-850.2259668856235, 893.9462606456386, -2011.0443843521211) m/s², auxiliary rate 849414.7699435777 Hz
+phase -2 acceleration (-850.9642000365773, 895.0447747964671, -2013.238697044891) m/s², auxiliary rate 849414.7699435777 Hz
+Maximum archived pointwise acceleration residual in m/s² 3.410605131648481e-12
+Maximum archived pointwise auxiliary-rate residual in Hz 2.3283064365386963e-10
+Physical Gaussian modes, full instantaneous power in one quad
+Instantaneous fields T ((0.0026023932774262917, 0.0, 0.0026023932774262883), (1.1098680254922634e-18, 0.018125520374772483, 0.018125520374772497), (-0.012882425533492003, 0.0, 0.012882425533492012), (4.852767180491383e-19, 0.0026417234116645275, -0.002641723411664524))
+Cycle mean T (-0.0025700080640164275, 0.005191810946609253, 0.007742153943506569)
+Saved archive synthetic gradient match yields power 0.008019362124016247 W for the physical 1 mm field
+Nominal power equivalent using archived S=50 and dipole linewidth Γs/3 0.002092512709368605 W

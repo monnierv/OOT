@@ -1,0 +1,16 @@
+Grid 100×90, z/w [-2, 2], v [-23.2405792, 23.2405792] m/s
+Auxiliary power 2.007110187 W, matched axial gradient -10.662049630 G/cm
+OOT
+  Peak |a|, Julia 3956.741813907, archive 3956.741747699 m/s²
+  Map residual RMS 3.6513107e-05, max 6.63048586e-05 m/s², peak-normalized max 1.6757439e-08
+  Zero contour max |Δv| 3.31519567e-09 m/s
+  Restoring per mass, Julia 525871.364, archive 525871.355 s⁻²
+  Damping per mass, Julia 853.513086, archive 853.513072 s⁻¹
+  Restoring 1.51942004e-19 N/m, damping 2.46608767e-22 kg/s
+MOT
+  Peak |a|, Julia 3956.741539529, archive 3956.741473321 m/s²
+  Map residual RMS 3.63234165e-05, max 6.6431277e-05 m/s², peak-normalized max 1.67893903e-08
+  Zero contour max |Δv| 5.15800025e-09 m/s
+  Restoring per mass, Julia 525871.017, archive 525871.008 s⁻²
+  Damping per mass, Julia 853.513086, archive 853.513072 s⁻¹
+  Restoring 1.51941904e-19 N/m, damping 2.46608767e-22 kg/s

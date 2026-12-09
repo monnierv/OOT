@@ -1,0 +1,10 @@
+Julia archive conventions
+Axial gradient (G/cm): max absolute relative 8.4429509e-09; RMS relative 8.442949e-09; signed range [-8.4429509e-09, -8.4429477e-09]
+Peak acceleration (m/s²): max absolute relative 3.67395e-11; RMS relative 1.3230755e-12; signed range [-8.9319663e-12, 3.67395e-11]
+Effective depth (mK): max absolute relative 6.0834671e-12; RMS relative 2.3492242e-13; signed range [-6.0834671e-12, 4.2514881e-12]
+Temperature increase (mK): max absolute relative 1.7763568e-15; RMS relative 6.0785091e-16; signed range [-8.8817842e-16, 1.7763568e-15]
+Finite-Rayleigh field and SI constants
+Axial gradient (G/cm): max absolute relative 0.034049887; RMS relative 0.034049887; signed range [-0.034049887, -0.034049887]
+Peak acceleration (m/s²): max absolute relative 0.0014334389; RMS relative 0.00048421983; signed range [-0.00030027241, 0.0014334389]
+Effective depth (mK): max absolute relative 0.0095770547; RMS relative 0.0021828929; signed range [-0.0007672589, 0.0095770547]
+Temperature increase (mK): max absolute relative 0.00077833051; RMS relative 0.00077833051; signed range [-0.00077833051, -0.00077833051]

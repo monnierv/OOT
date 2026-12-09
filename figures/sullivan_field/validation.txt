@@ -1,0 +1,18 @@
+Resonance wavelength 1077.304343217 nm, detunings ±47.746483 MHz
+Mode peak intensity 795.774715 W/m² and power 0.125 W
+Polarizabilities (red, blue), SI: (-1.4020845136431412e-32, 1.402084753040226e-32)
+B(0) (T): (-6.776263578034401e-21, -6.776263578034403e-21, 6.776263578034403e-21)
+Numerical G (T/m): [-0.05312143167650308 -4.879124345150659e-18 -4.8791243451521634e-18; 0.0 -0.05312143167650308 0.0; 0.0 0.0 0.10624286335295195]
+Analytical G (T/m): [-0.05312143203063776 0.0 0.0; 0.0 -0.05312143203063776 0.0; 0.0 0.0 0.10624286406127552]
+Numerical G (G/cm): [-5.312143167650308 -4.879124345150659e-16 -4.879124345152163e-16; 0.0 -5.312143167650308 0.0; 0.0 0.0 10.624286335295196]
+h = 1e-04 m, relative gradient error 6.67e-05
+h = 1e-05 m, relative gradient error 6.67e-07
+h = 1e-06 m, relative gradient error 6.67e-09
+h = 1e-07 m, relative gradient error 7.08e-11
+Max off-diagonal (G/cm): 4.88e-16
+Archived Fig. 3 axial slope 10.99612910 G/cm
+Difference after applying archive g_J: 6.6e-07 relative
+Sphere r ≤ 1 mm: quadrupole relative RMS 0.8396%, maximum 1.5575%
+Sphere r ≤ 2 mm: quadrupole relative RMS 3.3062%, maximum 6.0884%
+Sphere r ≤ 5 mm: quadrupole relative RMS 18.5840%, maximum 32.5398%
+Sphere r ≤ 10 mm: quadrupole relative RMS 53.1328%, maximum 79.5461%

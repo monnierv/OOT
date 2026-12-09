@@ -1,0 +1,7 @@
+Optical Hamiltonian equality of static field and mean of four switched quads verified
+Analytic versus finite-difference Hamiltonian derivative relative errors: [5.885422665969438e-11, 3.072693179586775e-11, 2.1104330532349937e-11]
+Wavelength nm 1077.3045280577874 scalar/vector/tensor SI ((scalar = 1.9185872376617548e-39, vector = 0.0, tensor = 0.0), (scalar = 4.6736152078330885e-33, vector = -1.4020845846858536e-32, tensor = -4.673615207833088e-33))
+Wavelength nm 1077.304158376472 scalar/vector/tensor SI ((scalar = 1.918587446891029e-39, vector = 0.0, tensor = 0.0), (scalar = -4.673615681111675e-33, vector = 1.4020846819974815e-32, tensor = 4.673615681111674e-33))
+Three-manifold atom mass kg 2.889337975884e-25
+Physical central gradient T/m [-0.05312143203063776, -0.05312143203063776, 0.10624286406127552]
+Mot absorption and recoil use 399 nm linewidth rad/s 1.8302918799814135e8

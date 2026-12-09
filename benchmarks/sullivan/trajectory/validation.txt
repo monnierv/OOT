@@ -1,0 +1,32 @@
+Archive: z₀/w=−2, v₀=0:2:20 m/s, 400 samples over 50 ms, h=125.313283 µs, capture |z(50 ms)/w|<0.5
+Maximum axial-field reduction error 3.25e-19 T within ±0.1 m
+OOT: maximum trajectory errors 6.05345996e-09 m, 7.41719919e-07 m/s
+  Archived, h=125.31328321 µs: capture 11.93042293 m/s, Δ vs paper -0.06957707, intervals [(0.0, 11.930422925949095)]
+  Archived, h=62.65664160 µs: capture 11.95464835 m/s, Δ vs paper -0.04535165, intervals [(0.0, 11.954648351669313)]
+  Archived, h=31.32832080 µs: capture 11.96709476 m/s, Δ vs paper -0.03290524, intervals [(0.0, 11.967094755172731)]
+  Archived, h=15.66416040 µs: capture 11.97339959 m/s, Δ vs paper -0.02660041, intervals [(0.0, 11.973399591445926)]
+  Archived, h=7.83208020 µs: capture 11.97657218 m/s, Δ vs paper -0.02342782, intervals [(0.0, 11.976572179794314)]
+  Archived finest-step 0.01 scan and local 0.0001 scan: [(0.0, 11.976572151184083)], [(11.926572151184082, 11.976572200012209)]
+  Archived finest-step change 0.00317258835 m/s
+  Physical RK4, h=125.31328321 µs: capture 14.65208783 m/s, Δ vs paper +2.65208783, intervals [(0.0, 14.652087831497191)]
+  Physical RK4, h=62.65664160 µs: capture 14.65208840 m/s, Δ vs paper +2.65208840, intervals [(0.0, 14.652088403701782)]
+  Physical RK4, h=31.32832080 µs: capture 14.65208850 m/s, Δ vs paper +2.65208850, intervals [(0.0, 14.652088499069212)]
+  Physical RK4, h=15.66416040 µs: capture 14.65208850 m/s, Δ vs paper +2.65208850, intervals [(0.0, 14.652088499069212)]
+  Physical RK4, h=7.83208020 µs: capture 14.65208850 m/s, Δ vs paper +2.65208850, intervals [(0.0, 14.652088499069212)]
+  Physical RK4 finest-step 0.01 scan and local 0.0001 scan: [(0.0, 14.652088432312013)], [(14.602088432312012, 14.652088481140138)]
+  Physical RK4 finest-step change 0 m/s
+MOT: maximum trajectory errors 6.04315987e-07 m, 0.000167343471 m/s
+  Archived, h=125.31328321 µs: capture 10.03214593 m/s, Δ vs paper -0.06785407, intervals [(0.0, 10.032145929336547)]
+  Archived, h=62.65664160 µs: capture 10.04116750 m/s, Δ vs paper -0.05883250, intervals [(0.0, 10.041167497634891)]
+  Archived, h=31.32832080 µs: capture 10.04206090 m/s, Δ vs paper -0.05793910, intervals [(0.0, 10.042060899734498)]
+  Archived, h=15.66416040 µs: capture 10.04715142 m/s, Δ vs paper -0.05284858, intervals [(0.0, 10.047151422500612)]
+  Archived, h=7.83208020 µs: capture 10.04809060 m/s, Δ vs paper -0.05190940, intervals [(0.0, 10.048090600967406)]
+  Archived finest-step 0.01 scan and local 0.0001 scan: [(0.0, 10.04491138458252)], [(9.994911384582519, 10.044911433410645), (10.046765144348145, 10.048090632629393)]
+  Archived finest-step change 0.000939178467 m/s
+  Physical RK4, h=125.31328321 µs: capture 15.19076943 m/s, Δ vs paper +5.09076943, intervals [(0.0, 15.190769433975223)]
+  Physical RK4, h=62.65664160 µs: capture 15.19077067 m/s, Δ vs paper +5.09077067, intervals [(0.0, 15.190770673751832)]
+  Physical RK4, h=31.32832080 µs: capture 15.19077067 m/s, Δ vs paper +5.09077067, intervals [(0.0, 15.190770673751832)]
+  Physical RK4, h=15.66416040 µs: capture 15.19077067 m/s, Δ vs paper +5.09077067, intervals [(0.0, 15.190770673751832)]
+  Physical RK4, h=7.83208020 µs: capture 15.19077067 m/s, Δ vs paper +5.09077067, intervals [(0.0, 15.190770673751832)]
+  Physical RK4 finest-step 0.01 scan and local 0.0001 scan: [(0.0, 15.190770683288576)], [(15.140770673751831, 15.190770722579957)]
+  Physical RK4 finest-step change 0 m/s

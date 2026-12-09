@@ -120,10 +120,8 @@ function sample_quantum_jump(rng, evolution, jumps, psi, remaining)
     # are fixed. Cache the wavefunction's modal coefficients during each search.
     evolve = if isnothing(evolution.inverse)
         t->exp(t*evolution.generator)*psi
-    elseif length(psi)==2
-        cached_amplitudes(evolution,psi,Val(2))
     else
-        cached_amplitudes(evolution,psi,Val(4))
+        cached_amplitudes(evolution,psi,Val(length(psi)))
     end
     threshold = rand(rng)
     end_state = evolve(remaining)
@@ -197,6 +195,12 @@ function local_scattering_recoil(rng,lasers,excited,index,induced_count)
     return recoil .* laser_direction(laser)
 end
 
+function advance_motion(position,momentum,force_start,force_end,dt,mass)
+    position = map((x,p,f)->x+(p+f*dt/2)*dt/mass,position,momentum,force_start)
+    momentum = map((p,u,v)->p+(u+v)*dt/2,momentum,force_start,force_end)
+    return position,momentum
+end
+
 function local_pumping_step(position,momentum,psi,config,rng; duration=config.time_step,stats=nothing)
     # Optical coefficients and force derivatives are frozen at the start of
     # the mechanical step; Doppler shifts are refreshed after each recoil.
@@ -236,8 +240,7 @@ function local_pumping_step(position,momentum,psi,config,rng; duration=config.ti
         end
         f = spinor_force(psi,derivatives,gravity)
         f_end = spinor_force(before_jump,derivatives,gravity)
-        position = map((x,p,u)->x+(p+u*dt/2)*dt/config.mass,position,momentum,f)
-        momentum = map((p,u,v)->p+(u+v)*dt/2,momentum,f,f_end)
+        position,momentum = advance_motion(position,momentum,f,f_end,dt,config.mass)
         psi = next
         remaining -= dt
         iszero(index) && break
