@@ -3,7 +3,7 @@ module Atom
 # =============================================================================
 # Atom.jl  --  Static, immutable atomic data only.
 #
-# This file holds ONLY recorded (measured / tabulated) data and the *structural*
+# This file holds measured, tabulated, or explicitly estimated data and the *structural*
 # bookkeeping that turns it into a state vector + transition graph.
 #
 # Nothing here is dynamics: no energies, no Rabi frequencies, no CG weights,
@@ -336,6 +336,11 @@ end
 # -----------------------------------------------------------------------------
 # B_hfs is 0.0 for EVERY Yb-171 manifold: I=1/2 has no nuclear electric-quadrupole moment,
 # so the electric-quadrupole constant is identically zero (not missing data).
+# 6s6d magnetic A estimates use the measured 173Yb constants from Jin et al.
+# (doi:10.1143/JPSJ.60.2896), reproduced in arXiv:physics/9810011 Table 3.
+# Scale by A(171Yb)/A(173Yb) for 3P1. Isotope-dependent hyperfine anomalies
+# are neglected. The 6s6d gJ entries use pure LS coupling.
+const _YB171_HFS_ISOTOPE_SCALE = 3957.833 / -1094.0
 const _YB171_MANIFOLDS = AtomicManifold[
     #               id  label          2S  L  2J   gJ        A_hfs (Hz)     B_hfs (Hz)
     AtomicManifold(Int32(1), "(6s6s)1S0", 0, 0, 0,  0.0,        0.0,          0.0),
@@ -347,6 +352,8 @@ const _YB171_MANIFOLDS = AtomicManifold[
     AtomicManifold(Int32(7), "(6s5d)3D2", 2, 2, 4,  1.16,       1315.00e6,    0.0),
     AtomicManifold(Int32(8), "(6s5d)3D3", 2, 2, 6,  1.34,       1626.97e6,    0.0),
     AtomicManifold(Int32(9), "(6s7s)3S1", 2, 0, 2,  2.01,       6838.69e6,    0.0),
+    AtomicManifold(Int32(10), "(6s6d)3D1", 2, 2, 2, 0.5, 818.7e6*_YB171_HFS_ISOTOPE_SCALE, 0.0),
+    AtomicManifold(Int32(11), "(6s6d)3D2", 2, 2, 4, 7/6, -732.5e6*_YB171_HFS_ISOTOPE_SCALE, 0.0),
 ]
 
 # Fine-structure centers of gravity relative to ¹S₀, in Hz. Use a single
@@ -364,6 +371,10 @@ const _YB171_CENTERS_HZ = (
     0.0, _YB171_P0, _YB171_P1, _YB171_P2, (751525987.761 + 939.523)*1e6,
     _YB171_P0 + 215869125.43e6 + 2038.27e6 / 2,
     _YB171_P1 + 202657933e6, _YB171_P2 + 166700016e6, _YB171_S1,
+    # NIST Yb I term separations, cm⁻¹, anchored to the 171Yb 3P1 centroid.
+    # The differential isotope shifts of these upper terms are not included.
+    _YB171_P1 + (39808.72 - 17992.007)*29979245800.0,
+    _YB171_P1 + (39838.04 - 17992.007)*29979245800.0,
 )
 
 # (lower manifold, upper manifold, partial Einstein A in s⁻¹)
@@ -381,6 +392,12 @@ const _YB171_CHANNELS = (
     (4, 7, 2.4504422698000388e5),  # 3P2 -> 3D2  (1984 nm)
     (1, 2, 4.481e-2),  # 1S0 -> 3P0 (578.4 nm)
     (1, 4, 1.120e-1),  # 1S0 -> 3P2 (507.35 nm)
+    # Partial A estimated from Tang et al. (doi:10.1088/1361-6455/aac181,
+    # Table 4) CI+MBPT reduced dipoles, 1.57 and 2.72 e a₀, using the
+    # tabulated fine-structure frequencies and upper degeneracy 2J+1.
+    (3, 10, 1.73e7),  # 3P1 -> 6s6d 3D1 (458.364 nm)
+    (3, 11, 3.13e7),  # 3P1 -> 6s6d 3D2 (457.749 nm)
+    # 3P1 -> 6s6d 3D3 is excluded by the E1 ΔJ rule.
 )
 
 # Branches are conditional on the recorded channels. The weak 578 and 507 nm

@@ -1,0 +1,2 @@
+tau_s,atoms,duration_s,dt_s,seed,waist_m,power_W,average,Gzz_T_m,T_K,T_sem_K,R_m,R_sem_m,survival,excited_fraction,absorption_Hz,stimulated_Hz,spontaneous_Hz,auxiliary_Hz
+3.3333333333333333e-6,20,0.01,1.0e-5,17404,0.01,2.0,0,0.10624286406127552,0.0007891679315886274,3.5506281401724366e-5,0.0002416792049350947,1.1068366012554954e-5,1.0,0.125016534096156,2.4026205e7,1.14309e6,2.2883105e7,794670.0

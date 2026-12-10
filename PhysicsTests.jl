@@ -250,13 +250,21 @@ end
 end
 
 @testset "Wavelength-derived auxiliary polarizabilities" begin
+    explorer = OOT.PolarizabilityExplorer
+    model = OOT.COOLING_VECTOR_TENSOR_MODEL
+    for (upper,λ) in ((10,458.364),(11,457.749))
+        line = only(l for l in OOT.YB171.lines if l.from_manifold==3 && l.to_manifold==upper)
+        @test 2π*OOT.C0*1e9/line.freq ≈ λ atol=0.0005
+        @test count(t->t.line_id==line.id,model.terms)==2
+    end
     config = initialize_oot(optical_trap=true, tensor_enabled=true)
     @test all(p -> p.beam.wavelength == 1479.7e-9, config.trap.pairs)
-    @test config.trap.excited.alpha_v ≈ 4.71725672552e-36
-    @test config.trap.tensor_polarizability ≈ -3.02839037139e-37
+    response = explorer.polarizabilities(model,1479.7)
+    @test config.trap.excited.alpha_v ≈ response.vector
+    @test config.trap.tensor_polarizability ≈ response.tensor
     old = initialize_oot(optical_trap=true, auxiliary_wavelength=1000e-9)
     @test all(p -> p.beam.wavelength == 1000e-9, old.trap.pairs)
-    @test old.trap.excited.alpha_v ≈ -3.15145706606e-39
+    @test old.trap.excited.alpha_v ≈ explorer.polarizabilities(model,1000.).vector
     @test old.trap.available_tensor_polarizability > 0
     @test iszero(old.trap.tensor_polarizability)
 end

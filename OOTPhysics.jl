@@ -86,12 +86,22 @@ function beam_geometry(pair::BeamPair)
     return (; directions, polarizations)
 end
 
+struct PairPerturbation
+    directions::NTuple{2,NTuple{3,Float64}}
+    polarizations::NTuple{2,NTuple{3,ComplexF64}}
+    centers::NTuple{2,NTuple{3,Float64}}
+end
+
 struct MirroredBeamPair
     beam::BeamPair
     grating::NTuple{3,Float64}
     propagation::NTuple{3,Float64}
     center::NTuple{3,Float64}
+    perturbation::Union{Nothing,PairPerturbation}
 end
+
+MirroredBeamPair(beam,grating,propagation,center) =
+    MirroredBeamPair(beam,grating,propagation,center,nothing)
 
 const X_AXIS = (1.0, 0.0, 0.0)
 const Y_AXIS = (0.0, 1.0, 0.0)
@@ -100,6 +110,7 @@ const Z_AXIS = (0.0, 0.0, 1.0)
 cross3(a, b) = (a[2]*b[3]-a[3]*b[2], a[3]*b[1]-a[1]*b[3], a[1]*b[2]-a[2]*b[1])
 
 function beam_geometry(pair::MirroredBeamPair)
+    isnothing(pair.perturbation) || return (;pair.perturbation.directions,pair.perturbation.polarizations)
     a, b = pair.grating, pair.propagation
     s, c = sincos(pair.beam.half_angle)
     return (; directions=(s .* a .+ c .* b, -s .* a .+ c .* b),
@@ -175,18 +186,38 @@ function gaussian_at(beam, index, direction, offset)
     return intensity, axial_slope .* direction .- (4 / width2) .* radial
 end
 
+function pair_offsets(pair, position, offset)
+    if pair isa MirroredBeamPair && !isnothing(pair.perturbation)
+        return map(center -> position .- center,pair.perturbation.centers)
+    end
+    return offset,offset
+end
+
 function pair_spin(pair, x, y, z)
     beam = pair isa BeamPair ? pair : pair.beam
     center = pair isa MirroredBeamPair ? pair.center : (beam.center[1],0.0,beam.center[2])
     offset = (x,y,z) .- center
     (k1,k2), (e1,e2) = beam_geometry(pair)
-    i1, slope1 = gaussian_at(beam, 1, k1, offset)
-    i2, slope2 = gaussian_at(beam, 2, k2, offset)
+    r1,r2 = pair_offsets(pair,(x,y,z),offset)
+    i1, slope1 = gaussian_at(beam, 1, k1, r1)
+    i2, slope2 = gaussian_at(beam, 2, k2, r2)
     q = (2π / beam.wavelength) .* (k1 .- k2)
     fringe, cosine = sincos(dot(q,offset) + beam.phase)
     overlap = sqrt(i1) * sqrt(i2)
     # For Re(E exp(-iωt)), the relative phasor of beam 2 is exp(-iΦ).
     # The returned spin is i(E* × E)/2 in intensity-normalized units.
+    if pair isa MirroredBeamPair && !isnothing(pair.perturbation)
+        phase_factor = complex(cosine,-fringe)
+        a = sqrt(i1).*e1
+        b = (sqrt(i2)*phase_factor).*e2
+        E = a .+ b
+        spin = real.((im/2).*cross3(conj.(E),E))
+        gradients = ntuple(3) do j
+            dE = (slope1[j]/2).*a .+ (slope2[j]/2-im*q[j]).*b
+            real.((im/2).*(cross3(conj.(dE),E).+cross3(conj.(E),dE)))
+        end
+        return (; intensity=sum(abs2,E),spin,gradients)
+    end
     amplitude = overlap * fringe
     direction = cross3(e1,e2)
     intensity = max(0.0, i1 + i2 + 2overlap*dot(e1,e2)*cosine)
@@ -204,9 +235,17 @@ function polarization_quadrupole(pairs, position)
         center = pair isa MirroredBeamPair ? pair.center : (beam.center[1],0.0,beam.center[2])
         offset = position .- center
         (k1,k2), (e1,e2) = beam_geometry(pair)
-        i1 = first(gaussian_at(beam,1,k1,offset))
-        i2 = first(gaussian_at(beam,2,k2,offset))
+        r1,r2 = pair_offsets(pair,position,offset)
+        i1 = first(gaussian_at(beam,1,k1,r1))
+        i2 = first(gaussian_at(beam,2,k2,r2))
         phase = (2π/beam.wavelength)*dot(k1 .- k2,offset) + beam.phase
+        if pair isa MirroredBeamPair && !isnothing(pair.perturbation)
+            E = sqrt(i1).*e1 .+ (sqrt(i2)*cis(-phase)).*e2
+            for j in 1:3, i in 1:3
+                Q[i,j] += real(conj(E[i])*E[j]) - (i==j ? sum(abs2,E)/3 : 0.)
+            end
+            continue
+        end
         interference = sqrt(i1)*sqrt(i2)*cos(phase)
         intensity = i1+i2+2interference*dot(e1,e2)
         for j in 1:3, i in 1:3

@@ -53,9 +53,11 @@ struct LaserParams
     axis::Int
     waist::Float64
     propagation_axis::NTuple{3,Float64}
+    center::NTuple{3,Float64}
+    jones::Union{Nothing,NTuple{3,ComplexF64}}
 
     function LaserParams(frequency, intensity, direction, polarization; axis::Integer=1, waist::Real=Inf,
-                         propagation_axis=ntuple(i->Float64(i==axis),3))
+                         propagation_axis=ntuple(i->Float64(i==axis),3), center=(0.,0.,0.), jones=nothing)
         direction in (-1, 1) || throw(ArgumentError("beam direction must be +1 or -1"))
         isfinite(frequency) && frequency > 0 && isfinite(intensity) && intensity >= 0 ||
             throw(ArgumentError("invalid beam frequency or intensity"))
@@ -66,7 +68,7 @@ struct LaserParams
         length(propagation_axis)==3 && all(isfinite,propagation_axis) && norm(propagation_axis)>0 ||
             throw(ArgumentError("propagation_axis must be a finite, nonzero three-vector"))
         return new(frequency, intensity, direction, polarization, axis, waist,
-                   Tuple(propagation_axis)./norm(propagation_axis))
+                   Tuple(propagation_axis)./norm(propagation_axis),Tuple(center),jones)
     end
 end
 
@@ -79,7 +81,11 @@ struct OpticalTrap{P,C,A}
     ground_scalar::Float64
     excited_scalar::Float64
     pair_responses::A
+    background_field::NTuple{3,Float64}
 end
+
+OpticalTrap(pairs,excited,conservative,tensor,available,ground_scalar,excited_scalar,responses) =
+    OpticalTrap(pairs,excited,conservative,tensor,available,ground_scalar,excited_scalar,responses,(0.,0.,0.))
 
 struct OOTConfig{N,T,P,L,R}
     molasses_lasers::NTuple{N,LaserParams}
@@ -164,12 +170,10 @@ end
     initialize_oot(; kwargs...)
 
 Use `geometry=:transverse` for the three frequency-offset auxiliary pairs,
-rotated cooling axes, and the 1479.7646 nm baseline. This selects local optical
+Cartesian cooling axes and the 1479.734 nm baseline. This selects local optical
 pumping, stimulated emission, tensor shifts, and occupied-state conservative
-forces. The defaults are 51.508 mW total auxiliary power, a 200 µm waist radius,
-a 10 mrad half-angle,
-−833.276 kHz bare detuning (−200 kHz at the center before resolved tensor
-splitting), 20 atoms at 10 µK, and 250 ms with a 10 µs timestep. In `simulate`,
+forces. The defaults are 51.5 mW total auxiliary power, a 200 µm waist radius,
+a 10 mrad half-angle, −882 kHz bare cooling detuning, 20 atoms at 10 µK, and 250 ms with a 10 µs timestep. In `simulate`,
 transverse atoms without supplied positions load uniformly in a central sphere
 of radius 0.7 times the cell half-width. Select `geometry=:longitudinal` for
 the original mirrored geometry. Leaving `geometry` unspecified preserves the
@@ -422,8 +426,11 @@ zeeman_projection(field, ::Nothing, axis) = 0.0
 zeeman_projection(field, trap, axis) = trap.excited.gF * OOTPhysics.MU_B / OOTPhysics.HBAR * field[axis]
 
 laser_direction(laser) = laser.direction .* laser.propagation_axis
-beam_envelope(laser,position) = OOTPhysics.cooling_envelope(
-    sum(abs2,position .- dot(laser.propagation_axis,position).*laser.propagation_axis),laser.waist)
+function beam_envelope(laser,position)
+    offset = position .- laser.center
+    transverse = offset .- dot(laser.propagation_axis,offset).*laser.propagation_axis
+    return OOTPhysics.cooling_envelope(sum(abs2,transverse),laser.waist)
+end
 
 function trap_saturation(laser, velocity, field, trap, position)
     k = 2π * laser.frequency / C0
@@ -773,7 +780,7 @@ streams; the stream partition depends on the thread count.
 An optional `progress(completed, total)` callback receives timestep counts.
 If every atom exits early, the final count is the last simulated step.
 `trap_schedule` optionally supplies one `(trap, center)` sample per mechanical
-timestep, with an optional final sample for the run endpoint. Optical fields
+timestep, with optional `lasers` and an optional final sample for the run endpoint. Optical fields
 are held fixed within each step. Containment follows the moving center.
 Set `remove_shelved=true` to end trajectories at the first resolved ³P₂ shelving event.
 """
@@ -822,6 +829,7 @@ function simulate(config=initialize_oot(); rng::AbstractRNG=Random.default_rng()
     half_width = well_half_width(config)
     site = isnothing(trap_schedule) || isempty(trap_schedule) ? (0.,0.,0.) : first(trap_schedule).center
     sustained_containment = BitVector([maximum(abs,cell_coordinates(p.-site,config))<=half_width for p in positions])
+    first_site_exit = ifelse.(sustained_containment,Inf,0.)
     initial = cloud_summary(positions, momenta, config.mass)
     trajectories = [[position] for position in positions]
     momentum_history = [[momentum] for momentum in momenta]
@@ -837,7 +845,8 @@ function simulate(config=initialize_oot(); rng::AbstractRNG=Random.default_rng()
         else
             sample = trap_schedule[i]
             site = sample.center
-            with_trap(config,sample.trap)
+            hasproperty(sample,:lasers) ? with_lasers(with_trap(config,sample.trap),sample.lasers) :
+                with_trap(config,sample.trap)
         end
         if !isnothing(trap_schedule) && i<length(trap_schedule)
             site = trap_schedule[i+1].center
@@ -925,7 +934,11 @@ function simulate(config=initialize_oot(); rng::AbstractRNG=Random.default_rng()
             else
                 positions[j],momenta[j],states[j] = step(positions[j],momenta[j],states[j],step_config,rng)
             end
-            sustained_containment[j] &= maximum(abs,cell_coordinates(positions[j].-site,config))<=half_width
+            inside = maximum(abs,cell_coordinates(positions[j].-site,config))<=half_width
+            if sustained_containment[j] && !inside && !lost[j]
+                first_site_exit[j] = i*config.time_step
+            end
+            sustained_containment[j] &= inside
             escaped[j] = !lost[j] && outside_escape_bounds(positions[j],config)
             if i % config.record_interval == 0 || escaped[j] || lost[j] || i == config.total_steps
                 push!(times[j], i * config.time_step)
@@ -953,7 +966,7 @@ function simulate(config=initialize_oot(); rng::AbstractRNG=Random.default_rng()
             positions, momenta, states, escaped, lost, loss_times, auxiliary_loss_hazard, auxiliary_photon_stats, excited_dwell,
             shelving_times, repumping_times, repumping_delays, repump_states, repump_state_history,
             initial, final, spinors, population_history, emission_counts, absorption_counts, active_steps,
-            sustained_containment=sustained_containment .& .!escaped .& .!lost,
+            first_site_exit,sustained_containment=sustained_containment .& .!escaped .& .!lost,
             endpoint_containment=BitVector([maximum(abs,cell_coordinates(p.-site,config))<=half_width for p in positions]) .& .!escaped .& .!lost,
             steps_completed, duration=config.total_steps * config.time_step,
             retained_fraction=count(!, escaped .| lost) / config.atom_count)
@@ -962,6 +975,18 @@ end
 function with_trap(config,trap)
     fields = ntuple(i->fieldname(typeof(config),i)===:trap ? trap : getfield(config,i),
                     fieldcount(typeof(config)))
+    return OOTConfig(fields...)
+end
+
+function with_lasers(config,lasers)
+    pumping = config.pumping isa LocalPumping ?
+        LocalPumping(lasers;transverse=config.geometry===:transverse) : config.pumping
+    fields = ntuple(fieldcount(typeof(config))) do i
+        name = fieldname(typeof(config),i)
+        name === :molasses_lasers && return lasers
+        name === :pumping && return pumping
+        return getfield(config,i)
+    end
     return OOTConfig(fields...)
 end
 

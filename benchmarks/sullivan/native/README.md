@@ -64,7 +64,7 @@ python3 plots.py
 
 The three highlighted configurations use the full 100-atom ensemble. Across the remaining settings, the exploratory sweep uses 12 atoms per point to keep the individually resolved broad-line scattering calculation tractable. All use 10 ms. Errors are SEM across atoms. The slowest condition contains fewer than one complete quad cycle over that window. The axial radius measures displacement from zero and therefore includes both the cloud width and its displacement. No archived parameters were adjusted to match these results.
 
-- [Native Fig. 4(b) comparison with centered widths](fig4b_native.png) and [centered sweep data](comparison_centered.csv)
+- [Earlier single-series centered sweep data](comparison_centered.csv)
 - [Temperature, radius, and containment versus time](native_time.png)
 - [Optical force and measured centroid](auxiliary_displacement.png)
 - [Numerical comparison and event rates](comparison.csv)
@@ -74,3 +74,14 @@ The [10 ms centered-width comparison](fig4b_centered_10ms.png) uses matched 100-
 The switching-time chart averages the instantaneous centered axial RMS width over the full 10 ms for the native runs and over the recorded 9.99 ms for the archive. At each time the width is `sqrt(mean((z - mean(z))²))` over atoms. The temperature keeps the archive's axial second-moment definition. Temperature error bars are atom-level standard errors. The centered widths are time-series means and are shown without error bars. The original origin-referenced radius remains in `comparison.csv`.
 
 The centered sweep reuses the 100-atom OOT traces at 33.3 µs and 3.33 ms. The 33.3 µs trace uses seed 17405 from the matched control comparison. The other sweep points and MOT use seed 17404. The two shortest on-times share the same averaged-generator trace. The centered plot includes the 100-atom MOT baseline and keeps the 12-atom exploratory points elsewhere in the sweep.
+
+## Paired auxiliary-scattering sweep
+
+The current [switching-time figure](fig4b_native.png) compares two 20-atom ensembles over 10 ms at every on-time, with the same initial-distribution seed. The control disables auxiliary scattering, including its directed absorption and emission recoil, while retaining the same Stark Hamiltonian and conservative force. Both native series use the centered axial RMS width and the original axial temperature definition. Sullivan's OOT archive is shown with its original 100-atom samples. The two fastest on-times share the same cycle-averaged generator within each configuration.
+
+```sh
+julia --threads=12 paired_sweep.jl
+python3 plots.py
+```
+
+The [paired data](comparison_centered_paired.csv) include the temperature standard errors. The earlier single-series results remain in `comparison_centered.csv`.

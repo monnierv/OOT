@@ -17,6 +17,12 @@ const LAB_SPHERICAL = (ComplexF64[1,-im,0]/sqrt(2), ComplexF64[0,0,1],
                        ComplexF64[-1,-im,0]/sqrt(2))
 
 function cooling_dipole(laser; transverse=false)
+    polarization = cooling_jones(laser; transverse)
+    return sum(dot(b,polarization)*D for (b,D) in zip(LAB_SPHERICAL,LAB_DIPOLES))
+end
+
+function cooling_jones(laser; transverse=false)
+    isnothing(laser.jones) || return collect(transverse ? OOTPhysics.to_grating_frame(laser.jones) : laser.jones)
     helicity = laser.polarization === RIGHT_CIRCULAR ? 1 : -1
     # Helicity is referenced to the stored positive axis for both beam directions.
     # +1 uses u+i v (σ⁺ about that axis), with v = axis × u.
@@ -28,8 +34,7 @@ function cooling_dipole(laser; transverse=false)
     end
     u = normalize(collect(arbitrary)-dot(a,arbitrary)*a)
     v = cross(a,u)
-    polarization = (u + im*helicity*v)/sqrt(2)
-    return sum(dot(b,polarization)*D for (b,D) in zip(LAB_SPHERICAL,LAB_DIPOLES))
+    return (u + im*helicity*v)/sqrt(2)
 end
 
 struct LocalPumping{N}
@@ -41,7 +46,19 @@ function local_stark_hamiltonians(position, trap)
     Hg, He = zeros(ComplexF64,2,2), zeros(ComplexF64,4,4)
     isnothing(trap) && return Hg,He
     if !isnothing(trap.pair_responses)
-        return transverse_hamiltonians(trap.pairs,trap.pair_responses,position,has_tensor(trap))
+        H = transverse_hamiltonians(trap.pairs,trap.pair_responses,position,has_tensor(trap))
+        if !all(iszero,trap.background_field)
+            B = OOTPhysics.rotated_gratings(trap.pairs) ?
+                OOTPhysics.to_grating_frame(trap.background_field) : trap.background_field
+            for (matrix,operators,level) in zip(H,(GROUND_SPIN,COOLING_SPIN),
+                                                (OOTPhysics.DEFAULT_GROUND,trap.excited))
+                scale = level.gF*OOTPhysics.MU_B/OOTPhysics.HBAR
+                for i in 1:3
+                    matrix .+= (scale*B[i]) .* operators[i]
+                end
+            end
+        end
+        return H
     end
     ground = OOTPhysics.DEFAULT_GROUND
     sample = OOTPhysics.evaluate(trap.pairs,ground,trap.excited,position...)

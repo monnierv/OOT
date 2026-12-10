@@ -13,7 +13,8 @@ def read(path):
 data = [(f,read(f)[0]) for f in DIR.glob("tau_*_summary.csv")]
 long_runs = {}
 for f,r in data:
-    if not np.isclose(r["duration_s"],.01) or int(r["seed"]) != 17404 or "_no_aux" in f.stem:
+    if (not np.isclose(r["duration_s"], .01) or int(r["seed"]) != 17404
+            or int(r["atoms"]) not in (12, 100) or "_no_aux" in f.stem):
         continue
     key = round(float(r["tau_s"])*3e7, 5)
     previous=long_runs.get(key)
@@ -44,65 +45,69 @@ with (DIR/"comparison.csv").open("w") as file:
                          row["absorption_Hz"],row["stimulated_Hz"],row["spontaneous_Hz"],row["auxiliary_Hz"]))
 
 def plot_centered_sweep():
-    """Average the instantaneous centered width over each full run."""
+    """Compare matched 20-atom OOT sweeps with and without auxiliary scattering."""
     archive_centered = read(OLD / "archive_centered_time.csv")
-    native = {}
+    native = {True: {}, False: {}}
     for path, summary in data:
-        if not np.isclose(summary["duration_s"], .01) or "_no_aux" in path.stem:
+        if not (summary["atoms"] == 20 and np.isclose(summary["duration_s"], .01)
+                and summary["seed"] == 17404 and summary["tau_s"] > 0):
             continue
         trace = read(path.with_name(path.name.replace("_summary", "")))
-        if "centered_rms_z_m" not in trace.dtype.names:
-            continue
         key = round(float(summary["tau_s"]) * 3e7, 5)
-        previous = native.get(key)
-        if previous is None or int(summary["atoms"]) > int(previous[0]["atoms"]):
-            native[key] = (summary, float(trace["centered_rms_z_m"].mean()))
-    for key, counterpart in ((.1, 1.), (1., .1)):
-        if key not in native and counterpart in native and native[counterpart][0]["average"]:
-            native[key] = native[counterpart]
-    keys = np.sort(archive["switch_key"])
-    missing = set(keys) - native.keys()
-    if missing:
-        raise ValueError(f"Missing centered native traces for switching keys {sorted(missing)}")
+        auxiliary = "_no_aux" not in path.stem
+        assert len(trace) == 1000 and np.isclose(trace["time_s"][-1], .01)
+        native[auxiliary][key] = (summary, float(trace["centered_rms_z_m"].mean()))
+
+    keys = np.sort(archive[archive["switch_key"] > 0]["switch_key"])
+    for auxiliary, runs in native.items():
+        for key, counterpart in ((.1, 1.), (1., .1)):
+            if key not in runs and counterpart in runs and runs[counterpart][0]["average"]:
+                runs[key] = runs[counterpart]
+        missing = set(keys) - runs.keys()
+        if missing:
+            raise ValueError(f"Missing centered traces for auxiliary={auxiliary}, keys {sorted(missing)}")
+
     rows = []
     for key in keys:
         a = archive[archive["switch_key"] == key][0]
-        n, width = native[key]
         r = archive_centered[archive_centered["switch_key"] == key]
-        rows.append((key / 30, int(n["atoms"]), int(n["average"]), 1e3*n["T_K"],
-                     1e3*n["T_sem_K"], 1e6*width, 1e3*a["T_K"], 1e3*a["T_sem_K"],
-                     1e6*r["centered_rms_z_m"].mean()))
-    with (DIR / "comparison_centered.csv").open("w") as file:
+        on, w_on = native[True][key]
+        off, w_off = native[False][key]
+        assert on["average"] == off["average"]
+        rows.append((key / 30, int(on["atoms"]), int(on["average"]),
+                     1e3*on["T_K"], 1e3*on["T_sem_K"], 1e6*w_on,
+                     1e3*off["T_K"], 1e3*off["T_sem_K"], 1e6*w_off,
+                     1e3*a["T_K"], 1e3*a["T_sem_K"], 1e6*r["centered_rms_z_m"].mean()))
+    with (DIR / "comparison_centered_paired.csv").open("w") as file:
         writer = csv.writer(file, lineterminator="\n")
-        writer.writerow(("tau_us", "atoms", "averaged_generator", "native_T_mK",
-                         "native_T_sem_mK", "native_centered_width_um", "archive_T_mK",
-                         "archive_T_sem_mK", "archive_centered_width_um"))
+        writer.writerow(("tau_us", "native_atoms_per_run", "averaged_generator",
+                         "aux_on_T_mK", "aux_on_T_sem_mK", "aux_on_centered_width_um",
+                         "aux_off_T_mK", "aux_off_T_sem_mK", "aux_off_centered_width_um",
+                         "archive_T_mK", "archive_T_sem_mK", "archive_centered_width_um"))
         writer.writerows(rows)
 
-    values = np.asarray(rows)
-    t, atoms, averaged, t_native, t_native_sem, w_native, t_archive, t_archive_sem, w_archive = values.T
-    switch = t > 0
-    resolved = switch & (averaged == 0)
-    rapid = switch & (averaged == 1)
+    t, _, averaged, t_on, se_on, w_on, t_off, se_off, w_off, t_arch, se_arch, w_arch = np.asarray(rows).T
+    rapid = averaged == 1
+    mot_temperature = 1e3 * archive[archive["switch_key"] == 0][0]["T_K"]
+    mot_width = 1e6 * archive_centered[archive_centered["switch_key"] == 0]["centered_rms_z_m"].mean()
     fig, axes = plt.subplots(2, 1, figsize=(8, 7), sharex=True, layout="constrained")
-    for ax, n, a, ne, ae, label in (
-        (axes[0], t_native, t_archive, t_native_sem, t_archive_sem, "Axial temperature (mK)"),
-        (axes[1], w_native, w_archive, None, None, "Centered axial RMS width (µm)"),
+    fig.suptitle("Native OOT · 20 atoms per run · 10 ms")
+    for ax, on, off, archived, on_err, off_err, archive_err, mot, label in (
+        (axes[0], t_on, t_off, t_arch, se_on, se_off, se_arch, mot_temperature, "Axial temperature (mK)"),
+        (axes[1], w_on, w_off, w_arch, None, None, None, mot_width, "Centered axial RMS width (µm)"),
     ):
-        ax.errorbar(t[switch], a[switch], None if ae is None else ae[switch],
-                    fmt="o", color="0.25", capsize=2, label="Sullivan OOT archive")
-        ax.errorbar(t[resolved], n[resolved], None if ne is None else ne[resolved],
-                    fmt="s-", color="#2878ae", capsize=2, label="Native OOT")
-        ax.errorbar(t[rapid], n[rapid], None if ne is None else ne[rapid],
-                    fmt="^", color="#8d4f9e", capsize=2, label="Native OOT · averaged generator")
-        ax.axhline(n[0], color="#2878ae", linestyle=":", label="Native MOT")
-        ax.axhline(a[0], color="0.25", linestyle="--", label="Sullivan MOT archive")
+        ax.errorbar(t, archived, archive_err, fmt="o", color="0.25", capsize=2,
+                    label="Sullivan OOT archive")
+        ax.axhline(mot, color="0.45", linestyle="--", label="Sullivan MOT archive")
+        for y, error, color, name in ((on, on_err, "#b7541a", "Native OOT · aux scattering on"),
+                                       (off, off_err, "#2878ae", "Native OOT · aux scattering off")):
+            ax.errorbar(t, y, error, color=color, capsize=2, linewidth=1.4, label=name)
+            ax.scatter(t[~rapid], y[~rapid], color=color, marker="s", s=21, zorder=4)
+            ax.scatter(t[rapid], y[rapid], facecolors="white", edgecolors=color,
+                       marker="^", s=34, zorder=4)
         ax.set(xscale="log", ylabel=label)
-        for i in np.flatnonzero(switch & (atoms < 100)):
-            ax.annotate(str(int(atoms[i])), (t[i], n[i]), xytext=(0, 8),
-                        textcoords="offset points", ha="center", fontsize=7, color="0.25")
-    axes[0].legend(ncol=2)
-    axes[-1].set_xlabel("Quad-beam on-time (µs) · labels show sample sizes below 100")
+    axes[0].legend()
+    axes[-1].set_xlabel("Quad-beam on-time (µs) · open triangles use the averaged generator")
     fig.savefig(DIR / "fig4b_native.png", dpi=220, bbox_inches="tight")
     plt.close(fig)
 

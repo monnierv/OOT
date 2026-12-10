@@ -2,6 +2,7 @@
 # julia -t auto OOTFigures.jl trajectory [output.png]
 # julia OOTFigures.jl transverse [output-directory]
 # julia OOTFigures.jl polarizability [output-directory]
+# julia OOTFigures.jl clock-polarizability [output.png]
 if !isdefined(@__MODULE__, :OOT2DVisualizer)
     include(joinpath(@__DIR__, "OOT2DVisualizer.jl"))
 end
@@ -211,7 +212,7 @@ function polarizability_figures(folder=joinpath(@__DIR__,"figures"))
     ax = Axis(zoom[1,1];title="³P₁ (F = 3/2) polarizabilities near ³D₂",
               xlabel="Vacuum wavelength (nm)",ylabel="Polarizability (a.u.)",
               yscale=Makie.Symlog10(1e3),xtickformat=values->string.(round.(values;digits=3)))
-    lo,hi = 1479.24,1479.84
+    lo,hi = 1479.,1480.
     xs = Polarizability.wavelength_grid(lo,hi,excited.terms,cutoff)
     response = Polarizability.polarizabilities.(Ref(excited),xs)
     hlines!(ax,[0.];color=:gray70,linewidth=1)
@@ -222,8 +223,10 @@ function polarizability_figures(folder=joinpath(@__DIR__,"figures"))
     line = only(l for l in OOT.YB171.lines if l.from_manifold==3 && l.to_manifold==7)
     poles = [2π*Physics.C0*1e9/abs(t.omega) for t in excited.terms if t.line_id==line.id]
     vlines!(ax,poles;color=:gray50,linestyle=:dash,linewidth=1,label="³D₂ hyperfine resonances")
+    chosen_nm = round(1e9*OOT.TRANSVERSE_WAVELENGTH;digits=4)
+    vlines!(ax,[chosen_nm];color=:black,linestyle=:dot,linewidth=2,label="Operating wavelength ($chosen_nm nm)")
     xlims!(ax,lo,hi)
-    axislegend(ax;position=:rt)
+    Legend(zoom[1,2],ax;framevisible=false)
     Label(zoom[2,1],"Signed logarithmic scale outside ±1,000 a.u.  ·  100 MHz excluded on either side of resonances";fontsize=14)
 
     mkpath(folder)
@@ -233,6 +236,42 @@ function polarizability_figures(folder=joinpath(@__DIR__,"figures"))
         save_figure(path,fig)
         println(abspath(path))
     end
+end
+
+function clock_polarizability_figure(path=joinpath(@__DIR__,"figures","yb171_clock_total_polarizability.png"))
+    lo, hi = 350., 2500.
+    ticks = [350, 400, 500, 650, 800, 1000, 1400, 2000, 2500]
+    fig = Figure(size=(1000,535))
+    ax = Axis(fig[1,1];title="Total dynamic polarizability of ¹⁷¹Yb",
+              xlabel="Vacuum wavelength (nm)",ylabel="Polarizability (a.u.)",
+              xscale=log10,xticks=(ticks,string.(ticks)))
+    hlines!(ax,[0.];color=:gray65,linewidth=1)
+    resonances = Tuple{Float64,Symbol}[]
+    for (id,label,color) in ((2,"³P₀",:goldenrod),(1,"¹S₀",:royalblue))
+        model = Polarizability.polarizability_model(id,1;atom=OOT.YB171)
+        xs = Polarizability.wavelength_grid(lo,hi,model.terms,Polarizability.DEFAULT_EXCLUSION_HZ)
+        values = [Polarizability.polarizabilities(model,x).scalar/Polarizability.AU_POLARIZABILITY for x in xs]
+        for line_id in unique(t.line_id for t in model.terms)
+            poles = [2π*Physics.C0*1e9/abs(t.omega) for t in model.terms if t.line_id==line_id]
+            filter!(x -> lo <= x <= hi,poles)
+            isempty(poles) && continue
+            push!(resonances,(sum(poles)/length(poles),color))
+        end
+        lines!(ax,xs,values;label,color,linewidth=2.4)
+    end
+    for (x,color) in resonances
+        # The hyperfine components are unresolved on this wavelength scale.
+        vlines!(ax,[x];color=:white,linewidth=3)
+        vlines!(ax,[x];color,linestyle=:dash,linewidth=1.5)
+        text!(ax,x+0.013x,1130;text="$(round(Int,x)) nm",align=(:left,:center),color,fontsize=12)
+    end
+    limits!(ax,lo,hi,-1200,1200)
+    axislegend(ax;position=:rb,framevisible=false)
+    Label(fig[2,1],"Dashed lines mark resonances · Resonant excursions extend beyond the vertical range";fontsize=13)
+    mkpath(dirname(path))
+    save_figure(path,fig)
+    println(abspath(path))
+    return fig
 end
 
 """Run a transverse trajectory figure using the units shown in the parameter window."""
@@ -262,14 +301,14 @@ function trajectory_run(p; repump=false, progress=nothing)
 end
 
 function figure_parameters(mode)
-    auxiliary_power = 1e3*OOT.TRANSVERSE_POWER/6
+    auxiliary_power = round(1e3*OOT.TRANSVERSE_POWER/6; sigdigits=3)
     cooling_waist = OOT.OOTPhysics.DEFAULT_COOLING_WAIST
     cooling_power = 1e6*OOT.OOTPhysics.DEFAULT_COOLING_SATURATION*
                     OOT.cooling_saturation_intensity*π*cooling_waist^2/2
     common = (
-        wavelength_nm=("Auxiliary wavelength (nm)", 1e9*OOT.TRANSVERSE_WAVELENGTH),
+        wavelength_nm=("Auxiliary wavelength (nm)", round(1e9*OOT.TRANSVERSE_WAVELENGTH; digits=3)),
         half_angle_mrad=("Crossing half-angle (mrad)", 1e3*OOT.TRANSVERSE_HALF_ANGLE),
-        cooling_power_uW=("Cooling power per beam (µW)", round(cooling_power; digits=6)),
+        cooling_power_uW=("Cooling power per beam (µW)", round(cooling_power; sigdigits=3)),
         cooling_waist_mm=("Cooling waist radius (mm)", 1e3*cooling_waist),
         detuning_kHz=("Bare cooling detuning (kHz)", 1e-3*OOT.TRANSVERSE_DETUNING),
     )
@@ -365,12 +404,14 @@ end
 end # module
 
 if abspath(PROGRAM_FILE) == @__FILE__
-    1 <= length(ARGS) <= 2 && first(ARGS) in ("force", "trajectory", "transverse", "polarizability") ||
-        error("Usage: julia OOTFigures.jl {force|trajectory} [output.png], or OOTFigures.jl {transverse|polarizability} [output-directory]")
+    1 <= length(ARGS) <= 2 && first(ARGS) in ("force", "trajectory", "transverse", "polarizability", "clock-polarizability") ||
+        error("Usage: julia OOTFigures.jl {force|trajectory|clock-polarizability} [output.png], or OOTFigures.jl {transverse|polarizability} [output-directory]")
     if first(ARGS) == "transverse"
         OOTFigures.transverse_figures(ARGS[2:end]...)
     elseif first(ARGS) == "polarizability"
         OOTFigures.polarizability_figures(ARGS[2:end]...)
+    elseif first(ARGS) == "clock-polarizability"
+        OOTFigures.clock_polarizability_figure(ARGS[2:end]...)
     else
         import GLMakie
         GLMakie.activate!()
