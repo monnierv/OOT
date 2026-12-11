@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Combined OOT scattering force</title>
+<style>
+body{margin:0;background:#f6f8fb;color:#202a38;font:16px system-ui,sans-serif}
+main{max-width:760px;margin:20px auto;padding:20px;background:white;border:1px solid #dce3eb;border-radius:8px}
+h1{margin:0 0 10px;font-size:22px} canvas[hidden]{display:none} canvas{width:100%;height:auto;display:block}
+label{display:block;margin:4px 0;font-variant-numeric:tabular-nums}
+input,progress{width:100%;accent-color:#24598c}
+#status.error{color:#9b1c1c}
+</style>
+<main>
+<h1>Combined OOT scattering force</h1>
+<p id="status" role="status">Preparing force data…</p>
+<progress id="loading" aria-label="Force data loading progress" max="100" value="0"></progress>
+<canvas tabindex="0" hidden id="force" width="756" height="658" aria-label="Projected scattering-force map over the u,v plane"></canvas>
+<label for="detuning">Bare cooling detuning <output id="value"></output> · Angled power (% of 11.54 mW) <output id="power"></output></label>
+<input disabled id="detuning" type="range" min="__START__" max="__END__" step="0.005" value="__DEFAULT__">
+<p>Center detuning (scalar corrected) <output id="center-detuning"></output></p>
+<label for="waist">Angled beam waist
+<select id="waist" disabled>
+<option value="100">100 µm</option>
+<option value="120">120 µm</option>
+<option value="200">200 µm</option>
+</select>
+</label>
+<label for="zoom">Zoom <output id="zoom-value"></output> · Grid <output id="grid-value"></output></label>
+<input disabled id="zoom" type="range" min="1" max="10" step="0.25" value="1">
+<button disabled id="play" type="button">Play</button>
+<span id="pan" role="group" aria-label="Pan map">
+<button disabled type="button" data-key="ArrowLeft" aria-label="Pan left">←</button>
+<button disabled type="button" data-key="ArrowUp" aria-label="Pan up">↑</button>
+<button disabled type="button" data-key="ArrowDown" aria-label="Pan down">↓</button>
+<button disabled type="button" data-key="ArrowRight" aria-label="Pan right">→</button>
+</span>
+<button disabled id="frame" type="button">Frame</button>
+</main>
+<script type="module">
+const n=__N__, ns=__NS__, peak=__PEAK__, maxExtent=__EXTENT__;
+const fineNs=__FINE_NS__, fineExtent=__FINE_EXTENT__;
+const waistBounds={"100":[__START__,__END__],"120":[__START_120__,__END_120__],"200":[__START__,__END__]};
+const waistSamples={"100":[ns,fineNs],"120":[__NS_120__,__FINE_NS_120__],"200":[ns,fineNs]};
+let [start,end]=waistBounds["100"];
+let forces, fineForces, activeWaist="100";
+const loadedMaps=new Map();
+const centerShifts={"100":[__SHIFT_100__],"120":[__SHIFT_120__],"200":[__SHIFT_200__]};
+const waist=document.getElementById("waist"), centerDetuning=document.getElementById("center-detuning");
+const status=document.getElementById("status"), progress=document.getElementById("loading");
+async function loadForces(filename,samples,base,weight){
+    if(location.protocol==="file:"){
+        throw new Error("Open this viewer through a local HTTP server. See README.md for the command.");
+    }
+    const response=await fetch("./"+filename);
+    if(!response.ok) throw new Error(filename+" returned HTTP "+response.status+".");
+    const expected=2*n*n*samples*Float32Array.BYTES_PER_ELEMENT;
+    const bytes=new Uint8Array(expected);
+    const reader=response.body.getReader();
+    let received=0;
+    try {
+        while(true){
+            const {done,value:chunk}=await reader.read();
+            if(done) break;
+            if(received+chunk.length>expected) throw new Error("Force data is larger than expected.");
+            bytes.set(chunk,received);
+            received+=chunk.length;
+            const percent=Math.floor(base+weight*received/expected);
+            progress.value=percent;
+            status.textContent="Loading force data… "+percent+"%";
+        }
+    } finally {
+        await reader.cancel();
+    }
+    if(received!==expected){
+        throw new Error("Incomplete force data: received "+received+" of "+expected+" bytes.");
+    }
+    const dataForces=new Float32Array(bytes.buffer);
+    if(new Uint8Array(new Uint32Array([1]).buffer)[0]!==1){
+        const data=new DataView(bytes.buffer);
+        for(let i=0;i<dataForces.length;i++) dataForces[i]=data.getFloat32(4*i,true);
+    }
+    return dataForces;
+}
+async function switchWaist(selection){
+    let pair=loadedMaps.get(selection);
+    if(!pair){
+        const suffix=selection==="100" ? "" : "_"+selection+"um";
+        const [wideCount,fineCount]=waistSamples[selection];
+        progress.value=0;
+        progress.hidden=false;
+        status.classList.remove("error");
+        status.textContent="Loading "+selection+" µm waist maps…";
+        status.hidden=false;
+        pair=[
+            await loadForces("forces"+suffix+".f32",wideCount,0,50),
+            await loadForces("forces_center"+suffix+".f32",fineCount,50,50)
+        ];
+        loadedMaps.set(selection,pair);
+    }
+    const fraction=(Number(slider.value)-start)/(end-start);
+    [start,end]=waistBounds[selection];
+    slider.min=start;
+    slider.max=end;
+    slider.value=start+(end-start)*fraction;
+    [forces,fineForces]=pair;
+    activeWaist=selection;
+}
+waist.addEventListener("change",async()=>{
+    waist.disabled=true;
+    try {
+        await switchWaist(waist.value);
+        status.hidden=true;
+        scheduleDraw();
+    } catch(error) {
+        waist.value=activeWaist;
+        status.classList.add("error");
+        status.textContent="Could not load the selected waist. "+error.message;
+    } finally {
+        progress.hidden=true;
+        waist.disabled=false;
+    }
+});
+const canvas=document.getElementById("force");
+let ctx, lc, image;
+const slider=document.getElementById("detuning"), value=document.getElementById("value");
+const power=document.getElementById("power"), zoom=document.getElementById("zoom");
+const zoomValue=document.getElementById("zoom-value");
+const gridValue=document.getElementById("grid-value");
+const frame=document.getElementById("frame");
+const panButtons=document.querySelectorAll("#pan button");
+const panDirections={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,1],ArrowDown:[0,-1]};
+let centerU=0, centerV=0;
+function pan(key){
+    const extent=maxExtent/Number(zoom.value);
+    const [du,dv]=panDirections[key];
+    centerU+=du*extent/5;
+    centerV+=dv*extent/5;
+    scheduleDraw();
+}
+for(const button of panButtons) button.addEventListener("click",()=>pan(button.dataset.key));
+document.addEventListener("keydown",event=>{
+    if(frame.disabled || event.altKey || event.ctrlKey || event.metaKey ||
+       event.target.closest("input, textarea, select, [contenteditable]") ||
+       !Object.hasOwn(panDirections,event.key)) return;
+    event.preventDefault();
+    pan(event.key);
+});
+frame.addEventListener("click",()=>{
+    centerU=centerV=0;
+    zoom.value=1;
+    scheduleDraw();
+});
+const play=document.getElementById("play");
+const cycleMs=8000;
+let playback=null, animationFrame;
+function stopPlayback(){
+    playback=null;
+    cancelAnimationFrame(animationFrame);
+    play.textContent="Play";
+}
+function animate(now){
+    const phase=playback.phase+2*Math.PI*(now-playback.time)/cycleMs;
+    slider.value=start+(end-start)*(1+Math.cos(phase))/2;
+    draw();
+    animationFrame=requestAnimationFrame(animate);
+}
+play.addEventListener("click",()=>{
+    if(playback){
+        stopPlayback();
+        return;
+    }
+    const fraction=(Number(slider.value)-start)/(end-start);
+    playback={time:performance.now(),phase:Math.acos(2*fraction-1)};
+    play.textContent="Pause";
+    animationFrame=requestAnimationFrame(animate);
+});
+const layer=document.createElement("canvas");
+layer.width=n; layer.height=n;
+const stops=[[68,1,84],[59,82,139],[33,145,140],[94,201,98],[253,231,37]];
+const left=65, top=15, size=570, bar=652;
+function color(magnitude){
+    const t=Math.max(0,Math.min(1,1+Math.log10(Math.max(magnitude,peak*1e-4)/peak)/4));
+    const s=t*(stops.length-1), i=Math.min(Math.floor(s),stops.length-2), w=s-i;
+    return stops[i].map((p,j)=>Math.round(p+(stops[i+1][j]-p)*w));
+}
+function draw(){
+    const det=Number(slider.value);
+    value.textContent=det.toFixed(3)+" kHz";
+    const fraction=(det-start)/(end-start);
+    power.textContent=(100*(1-fraction)).toFixed(1)+"%";
+    const [displacedShift,angledShift]=centerShifts[activeWaist];
+    centerDetuning.textContent=(det-displacedShift-(1-fraction)*angledShift).toFixed(1)+" kHz";
+    const extent=maxExtent/Number(zoom.value);
+    const limit=maxExtent-extent;
+    centerU=Math.max(-limit,Math.min(limit,centerU));
+    centerV=Math.max(-limit,Math.min(limit,centerV));
+    zoomValue.textContent="±"+Number(extent.toFixed(1))+" µm";
+    const useFine=Math.abs(centerU)+extent<=fineExtent && Math.abs(centerV)+extent<=fineExtent;
+    const gridExtent=useFine ? fineExtent : maxExtent;
+    const maps=useFine ? fineForces : forces;
+    const samples=waistSamples[activeWaist][useFine ? 1 : 0];
+    gridValue.textContent=Number((2*gridExtent/(n-1)).toFixed(3))+" µm";
+    const bin=fraction*(samples-1), k=Math.max(0,Math.min(samples-2,Math.floor(bin))), w=bin-k;
+    const stride=2*n*n;
+    const force=(i,j,c)=>{
+        const q=k*stride+2*(i+n*j)+c;
+        return (1-w)*maps[q]+w*maps[q+stride];
+    };
+    for(let j=0;j<n;j++) for(let i=0;i<n;i++){
+        const offset=4*(i+n*(n-1-j));
+        image.data.set([...color(Math.hypot(force(i,j,0),force(i,j,1))),255],offset);
+    }
+    lc.putImageData(image,0,0);
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+    const scale=(n-1)/(2*gridExtent), crop=2*extent*scale;
+    const sourceX=n/2+centerU*scale-crop/2;
+    const sourceY=n/2-centerV*scale-crop/2;
+    ctx.drawImage(layer,sourceX,sourceY,crop,crop,left,top,size,size);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(left,top,size,size);
+    ctx.clip();
+    ctx.strokeStyle="rgba(255,255,255,.85)";
+    ctx.lineWidth=1.05;
+    const middle=(n-1)/2, radius=extent*scale;
+    const u=middle+centerU*scale, v=middle+centerV*scale;
+    // Interpolate force components before finding the arrow direction.
+    const density=Math.round(14+8*Math.log10(Number(zoom.value)));
+    function spatialForce(i,j,component){
+        const i0=Math.floor(i), j0=Math.floor(j), a=i-i0, b=j-j0;
+        return (1-b)*((1-a)*force(i0,j0,component)+a*force(i0+1,j0,component))+
+               b*((1-a)*force(i0,j0+1,component)+a*force(i0+1,j0+1,component));
+    }
+    for(let row=0;row<density;row++) for(let column=0;column<density;column++){
+        const sx=(column+0.5)/density, sy=(row+0.5)/density;
+        const x=left+size*sx, y=top+size*sy;
+        const i=u+radius*(2*sx-1), j=v+radius*(1-2*sy);
+        const fu=spatialForce(i,j,0), fv=spatialForce(i,j,1);
+        if(Math.hypot(fu,fv)<peak*1e-4) continue;
+        const a=Math.atan2(-fv,fu), dx=15*Math.cos(a), dy=15*Math.sin(a), h=4;
+        ctx.beginPath();
+        ctx.moveTo(x,y); ctx.lineTo(x+dx,y+dy);
+        ctx.lineTo(x+dx-h*Math.cos(a-.55),y+dy-h*Math.sin(a-.55));
+        ctx.moveTo(x+dx,y+dy); ctx.lineTo(x+dx-h*Math.cos(a+.55),y+dy-h*Math.sin(a+.55));
+        ctx.stroke();
+    }
+    ctx.restore();
+    for(let i=0;i<size;i++){
+        ctx.fillStyle="rgb("+color(peak*10**(-4*i/size)).join(",")+")";
+        ctx.fillRect(bar,top+i,13,1);
+    }
+    ctx.fillStyle="#202a38";
+    ctx.font="14px system-ui";
+    ctx.textAlign="center";
+    for(let i=0;i<5;i++){
+        const x=left+i*size/4, y=top+i*size/4;
+        ctx.fillText(Number((centerU+extent*(i/2-1)).toFixed(1)),x,top+size+21);
+        ctx.fillText(Number((centerV+extent*(1-i/2)).toFixed(1)),left-25,y+4);
+        ctx.fillText((peak*10**(-i)).toPrecision(3),bar+53,y+4);
+    }
+    ctx.fillText("u = x₍g₎ (µm)",left+size/2,top+size+45);
+    ctx.save(); ctx.translate(12,top+size/2); ctx.rotate(-Math.PI/2);
+    ctx.fillText("v = (y₍g₎ + z₍g₎)/√2 (µm)",0,0); ctx.restore();
+    ctx.fillText("10⁻²⁴ N",bar+32,top+size+26);
+}
+let pending=false;
+function scheduleDraw(){
+    if(pending) return;
+    pending=true;
+    requestAnimationFrame(()=>{pending=false;draw();});
+}
+slider.addEventListener("input",()=>{
+    stopPlayback();
+    scheduleDraw();
+});
+zoom.addEventListener("input",scheduleDraw);
+async function startViewer(){
+    try {
+        await switchWaist("100");
+        status.textContent="Rendering force map…";
+        ctx=canvas.getContext("2d");
+        lc=layer.getContext("2d");
+        if(!ctx || !lc) throw new Error("Canvas 2D is unavailable.");
+        image=lc.createImageData(n,n);
+        draw();
+        canvas.hidden=false;
+        slider.disabled=false;
+        zoom.disabled=false;
+        play.disabled=false;
+        waist.disabled=false;
+        frame.disabled=false;
+        for(const button of panButtons) button.disabled=false;
+        status.hidden=true;
+    } catch(error) {
+        status.classList.add("error");
+        status.textContent="Could not load the detuning viewer. "+error.message;
+    } finally {
+        progress.hidden=true;
+    }
+}
+startViewer();
+</script>
+</html>

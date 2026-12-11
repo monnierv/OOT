@@ -1,11 +1,13 @@
 # Transverse OOT technical noise model
 
-The current study fixes the background magnetic field to zero at all times.
-The local fictitious field and vector Stark term are active.
+The background field is static and uniform within each realization. Presets
+specify its magnitude. The scheduler applies it along Cartesian +z and passes
+it to the existing ground- and excited-state Zeeman Hamiltonians. The local
+fictitious field and vector Stark term remain active.
 
 Use independent physical source processes and mix them into the beam channels
-with a correlation matrix. Center each AC realization over the measured record
-and normalize to its specified RMS. Hold static alignment errors fixed within a
+with shared and independent Fourier contributions. Normalize the coefficients
+to the specified ensemble RMS, preserving finite-record RMS variability. Hold static alignment errors fixed within a
 run. Draw new innovations for a repeat and reuse the normalized traces across
 noise levels for matched comparisons.
 
@@ -21,23 +23,36 @@ noise levels for matched comparisons.
   \(\Phi=(\mathbf k_1-\mathbf k_2)\cdot\mathbf r+\phi\) convention,
   \(\delta\phi=2\pi\delta L/\lambda-2\pi\int(\delta\nu_1-\delta\nu_2)dt\).
   A shared trace within a pair gives zero direct beat-frequency error.
-- Separate master power fluctuations from individual branch transmission and
-  fixed imbalance. Use a multiplicative power model and preserve total pair
-  power for pure imbalance tests.
+- For each auxiliary and cooling pair, multiply both beam powers by the
+  common intensity factor. Apply differential noise and static imbalance to
+  the signed contrast `(P₁-P₂)/(P₁+P₂)` by scaling the two beams oppositely.
+  This preserves the total pair power for balanced nominal beams when only
+  differential noise or static imbalance is active. Common pair traces keep
+  the existing 0.6 shared variance, and differential traces are independent
+  from pair to pair.
 - Rotate each perturbed beam's propagation direction and polarization
   together. Model independent polarization errors in its transverse basis.
   Update the Gaussian axis and beam origin using the same optical pivot
   geometry. Recompute both the fringe wavevector and polarization coherency.
-- Set the background field to zero in both local Hamiltonians.
+- Add the EOM relative phase directly. Every current preset has zero independent RF frequency noise, so there is no accumulated RF phase in these presets.
 
 ## Sampling and diagnostics
 
-A 250 ms record resolves Fourier bins about 4 Hz apart. Represent slower
-variations by offsets or an explicitly evaluated drift. A 10 µs step gives
-50 samples per cycle at 2 kHz. A first study can use colored broadband noise
-through 2 kHz and narrow components at 60, 120 and 180 Hz. Frequencies, PSD
-slopes, and line-to-continuum power should be replaced with measured spectra
-once the relevant in-vacuum optical and magnetic transfer functions are known.
+The weighted model synthesizes frequencies in randomly sampled logarithmic
+strata and uses independent uniform phases for each innovation. The PSD times
+the stratum width sets modal variance. Component weights partition the total
+variance, with all components and peaks sharing a single channel RMS budget.
+Frequencies below 4 Hz can evolve over 250 ms even though a record of that
+length cannot resolve them spectrally. With a 10 µs step, the 5 kHz upper cutoff
+has 20 samples per cycle. The Fourier functions can also be evaluated directly
+at off-grid times.
+
+See the [spectral validation report](results/technical_noise_spectra/README.md)
+for the provisional cutoffs, weights, vibration peaks, and RMS checks.
+Configure these in `OOTTechnicalNoise.DEFAULT_SPECTRA` or pass a replacement
+via `build_schedule(...; spectra=...)`. The original finite-record generator
+is available through `spectral_model=:legacy` or by setting
+`OOT_NOISE_SPECTRAL_MODEL=legacy` for the study CLI.
 
 At a 10 mrad half-angle, an isolated phase grating translates by
 \(-\delta L/(2\sin\theta_b)\), giving 50 nm of displacement per nm of
@@ -56,56 +71,43 @@ lifetime fit.
 
 ## Combined run configuration
 
-The nominal point is the current transverse initializer with 1479.7646 nm,
+The nominal point for the historical combined runs was the transverse initializer with 1479.7646 nm,
 51.508 mW, a 200 µm auxiliary waist, a 10 mrad half-angle, and saturation 0.75
 per cooling beam. This matches the existing reference. Optional gravity,
 auxiliary photon scattering and repumping are off in this comparison.
 
-Mechanical PSDs use a 100 Hz knee and inverse-square falloff above the knee.
-The adverse path case multiplies that PSD by 100 from 800 to 1200 Hz before RMS
-normalization. For a source with mains peaks, nominal pre-normalization
-variance weights are 75% broadband, 20% mains (relative peak RMS 1:0.5:0.25 at
-60, 120, 180 Hz) and a 5% drift weight. The drift is a 0.7 Hz sinusoid sampled
-over the record. The actual variance shares vary with seed, especially for the
-short drift segment. Electronic background spectra are flat within their
-stated bands. The full records are saved to permit direct measurement of the
-finite-record spectrum and correlations.
+The historical results used the legacy 100 Hz mechanical knee and 60,
+120, and 180 Hz peaks, with a 0.7 Hz drift term and per-record RMS normalization.
+The weighted model uses pink continua plus five vibration bands. The adverse
+case still boosts the mechanical continuum in the 800–1200 Hz band by a
+factor of 100 before continuum normalization.
 
-The combined runs use these engineering estimates. They are not measured
-laboratory specifications.
+The current budget is specified below. Historical outputs keep their original
+settings and remain readable.
 
-| Input | Low | Moderate | High |
-| --- | ---: | ---: | ---: |
-| Differential path noise per pair (nm RMS) | 5 | 25 | 100 |
-| Relative intensity per beam (% RMS) | 0.1 | 0.5 | 2 |
-| Beam pointing per transverse axis (µrad RMS) | 1 | 10 | 25 |
-| Cooling frequency (kHz RMS) | 5 | 20 | 40 |
-| Auxiliary frequency (kHz RMS) | 10 | 100 | 1000 |
-| Polarization fluctuations (degrees RMS) | 0.05 | 0.2 | 1 |
-| Static path offset magnitude (nm) | 10 | 50 | 100 |
-| Static within-pair imbalance (%) | 1 | 5 | 15 |
-| Static angular misalignment (µrad) | 10 | 100 | 200 |
-| Static cooling detuning error (kHz) | 5 | 25 | 50 |
-| Polarization extinction ratio (dB) | 35 | 25 | 20 |
+| Input | Ideal | Low | Moderate | High | Extreme |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Differential optical path per pair (nm RMS) | 0 | 5 | 25 | 100 | 200 |
+| Static differential path magnitude (nm) | 0 | 10 | 50 | 200 | 400 |
+| Differential RF frequency per auxiliary pair (Hz RMS) | 0 | 0 | 0 | 0 | 0 |
+| EOM relative phase (µrad RMS) | 0 | 34.9 | 34.9 | 34.9 | 34.9 |
+| Common intensity per pair (% RMS) | 0 | 0.10 | 0.50 | 2.00 | 4.00 |
+| Differential intensity contrast per pair (% RMS) | 0 | 0.02 | 0.10 | 0.40 | 0.80 |
+| Static within-pair power contrast (%) | 0 | 0.12 | 0.58 | 2.32 | 4.64 |
+| Pointing per beam and transverse axis (µrad RMS) | 0 | 1 | 5 | 20 | 40 |
+| Static pointing per beam and transverse axis (µrad) | 0 | 20 | 100 | 400 | 800 |
+| Cooling frequency (kHz RMS) | 0 | 1.294 | 6.47 | 25.88 | 51.76 |
+| Static cooling detuning magnitude (kHz) | 0 | 2 | 10 | 40 | 80 |
+| Common auxiliary frequency (kHz RMS) | 0 | 20 | 100 | 400 | 800 |
+| Polarization angle (degrees RMS) | 0 | 0.01 | 0.05 | 0.20 | 0.40 |
+| Polarization extinction ratio (dB) | Perfect polarization | 42 | 35 | 29 | 26 |
+| Static background field (G) | 0 | 0 | 0.25 | 0.50 | 1.00 |
 
-The Extreme preset doubles each High dynamic RMS and static error
-amplitude while reusing its spectral shapes and bandwidths. Its
-polarization impurity doubles in electric-field amplitude, which changes
-the extinction ratio from 20 dB to 13.98 dB. Its background field is zero.
-The High and Extreme runs use the same technical seed for the comparison.
-
-The engineering model uses a 20 cm steering lever and a 20 cm auxiliary
-differential optical delay. Its RF differential frequency brackets are
-0.1, 0.5, 2 and 4 Hz RMS for Low, Moderate, High and Extreme, respectively. These are engineering assumptions. Both members of each
-coherent auxiliary pair have the same instantaneous optical carrier in the
-field envelope and polarizability lookup. At these RF differences the
-fractional wavevector splitting is below 10⁻¹³, so the differential RF trace
-enters through accumulated phase. Carrier-induced polarizability changes use
-a local first derivative with a 1 MHz symmetric stencil. Noise above the
-modeled bands is outside these runs. An effective optical lineshape correction
-requires a measured high-frequency frequency-noise spectrum, while additional
-mechanical heating requires the transfer function and noise PSD near the
-relevant resonances.
+Ideal uses zero polarization impurity, represented internally by infinite
+extinction in dB. The steering lever and auxiliary differential optical delay
+are both 20 cm. Carrier-induced polarizability changes still use a local first
+derivative with a 1 MHz symmetric stencil. Current study outputs default to
+`noise_results_updated_budget`.
 
 The phase-derived site used by the trajectory bookkeeper is the intersection
 of three local grating fringe planes. The study also samples the full stationary

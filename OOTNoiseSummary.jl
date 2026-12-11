@@ -28,9 +28,15 @@ function summarize_spectra(result)
     d = result.diagnostics
     isnothing(d) && return
     settings = checkpoint_settings(result)
+    intensity = hasproperty(d,:power_common) ?
+        ((:intensity,"common relative power",d.power_common),
+         (:intensity,"differential power contrast",d.power_differential)) :
+        ((:intensity,"relative power",settings.power .* d.power),)
+    eom = hasproperty(d,:eom_phase) ? ((:phase,"EOM phase (rad)",d.eom_phase),) : ()
     specs = (
+        eom...,
         (:phase, "path (nm)", 1e9 .* d.path),
-        (:intensity, "relative power", settings.power .* d.power),
+        intensity...,
         (:pointing, "pointing (µrad)", settings.point .* d.point),
         (:frequency, "master frequencies (Hz)", d.freq .* [settings.cool settings.aux]),
         (:polarization, "polarization (°)", settings.pol .* d.pol))

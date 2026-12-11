@@ -115,7 +115,30 @@ function gravity_vector(config)
     g = config.gravity
     g isa Tuple && return g
     a = (g,0.,0.)
-    return config.geometry===:transverse ? OOTPhysics.to_cooling_frame(a) : a
+    return config.geometry in (:transverse,:combined) ? OOTPhysics.to_cooling_frame(a) : a
+end
+
+# Modify the opposing pair most closely aligned with physical up. Use
+# beam powers (intensity times waist squared), including unequal waists.
+function vertical_cooling_lasers(beams,gravity,imbalance)
+    isfinite(imbalance) && abs(imbalance)<=1 ||
+        throw(ArgumentError("vertical_cooling_imbalance must be between −1 and 1"))
+    iszero(imbalance) && return beams
+    norm(gravity)>0 || throw(ArgumentError("nonzero cooling imbalance requires a gravity direction"))
+    up=.-gravity./norm(gravity)
+    projection=map(b->dot(laser_direction(b),up),beams)
+    i=argmax(projection)
+    projection[i]>0 || throw(ArgumentError("no upward cooling beam"))
+    j=findfirst(b->b.axis==beams[i].axis && b.direction==-beams[i].direction,beams)
+    !isnothing(j) && projection[j]<0 || throw(ArgumentError("no opposing downward cooling beam"))
+    nominal=sum(k->beams[k].intensity*beams[k].waist^2,(i,j))/2
+    return ntuple(length(beams)) do k
+        b=beams[k]
+        (k==i || k==j) || return b
+        intensity=nominal*(1+(k==i ? imbalance : -imbalance))/b.waist^2
+        LaserParams(b.frequency,intensity,b.direction,b.polarization;
+                    b.axis,b.waist,b.propagation_axis,b.center,b.jones)
+    end
 end
 
 function default_lasers(detuning, intensity, waist=OOTPhysics.DEFAULT_COOLING_WAIST; optical_trap=false)
@@ -168,6 +191,15 @@ end
 
 """
     initialize_oot(; kwargs...)
+
+Use `geometry=:combined` for coherent angled pairs plus six incoherent,
+displaced circular beams. `auxiliary_power` controls the angled family and
+`displaced_power`, `displaced_waist`, and `displaced_separation` configure the
+displaced family. Set either family’s power to zero for a single-family control.
+Use `vertical_cooling_imbalance` to redistribute power within the cooling pair
+most closely aligned with gravity, keeping its total power fixed.
+This geometry uses the common (+, −, −) cooling helicities and models
+both auxiliary families in the Stark Hamiltonian and optional auxiliary scattering.
 
 Use `geometry=:transverse` for the three frequency-offset auxiliary pairs,
 Cartesian cooling axes and the 1479.734 nm baseline. This selects local optical
@@ -243,31 +275,35 @@ function initialize_oot(;
     geometry::Union{Nothing,Symbol}=nothing,
     atom_count::Integer=20,
     mass::Real=default_mass,
-    initial_temperature::Real=geometry===:transverse ? 10e-6 : mass * 0.25^2 / k_B,
+    initial_temperature::Real=geometry in (:transverse,:combined) ? 10e-6 : mass * 0.25^2 / k_B,
     initial_spread::Real=0.002,
     time_step::Real=1e-5,
-    total_steps::Integer=geometry===:transverse ? 25_000 : 100_000,
+    total_steps::Integer=geometry in (:transverse,:combined) ? 25_000 : 100_000,
     record_interval::Integer=10,
     escape_distance::Real=0.01,
-    auxiliary_waist_cutoff::Bool=true,
-    detuning::Real=geometry===:transverse ? TRANSVERSE_DETUNING : -120e3,
+    auxiliary_waist_cutoff::Bool=geometry!==:combined,
+    detuning::Real=geometry===:combined ? -3248.2e3 : geometry===:transverse ? TRANSVERSE_DETUNING : -120e3,
     beam_intensity::Real=OOTPhysics.DEFAULT_COOLING_SATURATION*cooling_saturation_intensity,
     beam_waist::Real=OOTPhysics.DEFAULT_COOLING_WAIST,
     gravity::Union{Real,NTuple{3,Real}}=0.0,
     lasers=nothing,
+    vertical_cooling_imbalance::Real=0.,
     optical_trap::Bool=!isnothing(geometry),
     auxiliary_pairs=nothing,
     auxiliary_wavelength::Union{Nothing,Real}=nothing,
-    auxiliary_power::Real=geometry===:transverse ? TRANSVERSE_POWER : 12.877e-3,
+    auxiliary_power::Real=geometry in (:transverse,:combined) ? TRANSVERSE_POWER : 12.877e-3,
     auxiliary_waist::Union{Nothing,Real}=nothing,
+    displaced_power::Real=geometry===:combined ? 412e-3 : 0.,
+    displaced_waist::Real=500e-6,
+    displaced_separation::Real=200e-6,
     auxiliary_half_angle::Union{Nothing,Real}=nothing,
     excited_manifold::Union{Nothing,OOTPhysics.Manifold}=nothing,
-    conservative_force::Symbol=geometry===:transverse ? :occupied : :off,
+    conservative_force::Symbol=geometry in (:transverse,:combined) ? :occupied : :off,
     tensor_polarizability::Union{Nothing,Real}=nothing,
-    tensor_enabled::Bool=geometry===:transverse,
-    optical_pumping::Bool=geometry===:transverse,
+    tensor_enabled::Bool=geometry in (:transverse,:combined),
+    optical_pumping::Bool=geometry in (:transverse,:combined),
     pumping_basis::Symbol=:local,
-    stimulated_emission::Bool=geometry===:transverse,
+    stimulated_emission::Bool=geometry in (:transverse,:combined),
     auxiliary_scattering_loss::Bool=false,
     auxiliary_photon_scattering::Bool=false,
     metastable_repumping::Bool=false,
@@ -285,11 +321,14 @@ function initialize_oot(;
     end
     (gravity isa Real ? isfinite(gravity) : all(isfinite,gravity)) || throw(ArgumentError("gravity must be finite"))
 
-    geometry in (nothing,:longitudinal,:transverse) ||
-        throw(ArgumentError("geometry must be :transverse or :longitudinal"))
-    transverse = geometry===:transverse
+    geometry in (nothing,:longitudinal,:transverse,:combined) ||
+        throw(ArgumentError("geometry must be :combined, :transverse or :longitudinal"))
+    transverse = geometry in (:transverse,:combined)
     transverse || isnothing(auxiliary_waist) ||
         throw(ArgumentError("auxiliary_waist is supported for the transverse geometry"))
+    combined = geometry===:combined
+    !combined && !iszero(displaced_power) && throw(ArgumentError("displaced_power requires geometry=:combined"))
+    displaced = ()
     pair_responses = nothing
     if transverse
         optical_trap && optical_pumping && pumping_basis===:local ||
@@ -300,8 +339,20 @@ function initialize_oot(;
         lambda = something(auxiliary_wavelength,TRANSVERSE_WAVELENGTH)
         angle = something(auxiliary_half_angle,TRANSVERSE_HALF_ANGLE)
         0<angle<=π/2 || throw(ArgumentError("the transverse half-angle must be in (0, π/2]"))
-        trap_pairs,pair_responses = transverse_setup(lambda,angle,auxiliary_power;
-            waist=something(auxiliary_waist,TRANSVERSE_WAIST))
+        combined && !(isfinite(auxiliary_power) && auxiliary_power>=0) &&
+            throw(ArgumentError("combined angled power must be nonnegative and finite"))
+        reference_power=combined && iszero(auxiliary_power) ? TRANSVERSE_POWER : auxiliary_power
+        trap_pairs,pair_responses = transverse_setup(lambda,angle,reference_power;
+            waist=something(auxiliary_waist,combined ? 100e-6 : TRANSVERSE_WAIST))
+        if combined
+            if !iszero(displaced_power)
+                displaced=displaced_operators(trap_pairs,lambda,displaced_power,displaced_waist,displaced_separation)
+            end
+            if iszero(auxiliary_power)
+                trap_pairs=OOTPhysics.transverse_pairs(;wavelength=lambda,half_angle=angle,power_scale=0.,
+                    waists=(something(auxiliary_waist,100e-6),something(auxiliary_waist,100e-6)))
+            end
+        end
         template = OOTPhysics.DEFAULT_EXCITED
         alpha = PolarizabilityExplorer.polarizabilities(COOLING_VECTOR_TENSOR_MODEL,lambda*1e9)
         excited_manifold = OOTPhysics.Manifold(;alpha_v=alpha.vector,template.gF,template.F,template.mF,
@@ -311,7 +362,13 @@ function initialize_oot(;
     end
 
     beams = if isnothing(lasers)
-        transverse ? transverse_lasers(trap_pairs,pair_responses,detuning,beam_intensity,beam_waist) :
+        combined ? ntuple(6) do i
+            axis=(i+1)÷2
+            sign=isodd(i) ? 1 : -1
+            helicity=(1,-1,-1)[axis]*sign
+            LaserParams(resonance+detuning,beam_intensity,sign,
+                helicity==1 ? RIGHT_CIRCULAR : LEFT_CIRCULAR;axis,waist=beam_waist)
+        end : transverse ? transverse_lasers(trap_pairs,pair_responses,detuning,beam_intensity,beam_waist) :
                      default_lasers(detuning, beam_intensity, beam_waist; optical_trap)
     else
         supplied = Tuple(lasers)
@@ -322,6 +379,9 @@ function initialize_oot(;
             throw(ArgumentError("each supplied axis must have one beam in each direction"))
         supplied
     end
+
+    g=gravity isa Tuple ? gravity : transverse ? OOTPhysics.to_cooling_frame((gravity,0.,0.)) : (gravity,0.,0.)
+    beams=vertical_cooling_lasers(beams,g,vertical_cooling_imbalance)
 
     conservative_force in (:off, :ground, :excited, :occupied) ||
         throw(ArgumentError("conservative_force must be :off, :ground, :excited, or :occupied"))
@@ -362,7 +422,8 @@ function initialize_oot(;
     trap = if optical_trap
         manifold = conservative_force === :ground ? OOTPhysics.DEFAULT_GROUND :
                    conservative_force === :excited ? excited_manifold : nothing
-        OpticalTrap(trap_pairs, excited_manifold, manifold, tensor_value, available_tensor, scalar_values..., pair_responses)
+        responses=combined ? CombinedResponses(pair_responses,displaced) : pair_responses
+        OpticalTrap(trap_pairs, excited_manifold, manifold, tensor_value, available_tensor, scalar_values..., responses)
     else
         isnothing(auxiliary_pairs) || throw(ArgumentError("auxiliary_pairs requires optical_trap=true"))
         nothing
@@ -407,7 +468,7 @@ function trap_observables(position,trap)
                                      axis=OOTPhysics.to_cooling_frame(ground.axis))
     end
     return OOTPhysics.evaluate(trap.pairs,ground,trap.excited,position...;
-                               pair_responses=trap.pair_responses)
+                               pair_responses=angled_responses(trap.pair_responses))
 end
 
 trap_field(position,trap) = trap_observables(position,trap).excited.field
@@ -622,6 +683,7 @@ end
 
 include("OOTLocalPumping.jl")
 include("OOTTransverse.jl")
+include("OOTCombined.jl")
 include("OOTAuxiliaryLoss.jl")
 include("OOTRepumping.jl")
 
@@ -743,7 +805,7 @@ function cloud_summary(positions, momenta, mass)
             kinetic_temperature=mean(temperature_xyz))
 end
 
-cell_coordinates(position,config) = config.geometry===:transverse ?
+cell_coordinates(position,config) = config.geometry in (:transverse,:combined) ?
     OOTPhysics.to_grating_frame(position) : position
 
 well_half_width(config) = isnothing(config.trap) ? Inf :
@@ -793,7 +855,7 @@ function simulate(config=initialize_oot(); rng::AbstractRNG=Random.default_rng()
     isnothing(trap_schedule) || length(trap_schedule) in (config.total_steps,config.total_steps+1) ||
         throw(ArgumentError("trap_schedule needs one sample per step and may include the endpoint"))
     atoms = 1:config.atom_count
-    positions = if isnothing(initial_positions) && config.geometry===:transverse
+    positions = if isnothing(initial_positions) && config.geometry in (:transverse,:combined)
         OOTPhysics.to_cooling_frame.(central_load_positions(rng,config.atom_count,0.7*well_half_width(config)))
     elseif isnothing(initial_positions)
         [ntuple(_ -> config.initial_spread * randn(rng), 3) for _ in atoms]
@@ -807,7 +869,7 @@ function simulate(config=initialize_oot(); rng::AbstractRNG=Random.default_rng()
     end
     momentum_spread = sqrt(config.mass * k_B * config.initial_temperature)
     momenta = [ntuple(_ -> momentum_spread * randn(rng), 3) for _ in atoms]
-    config.geometry===:transverse && (momenta = OOTPhysics.to_cooling_frame.(momenta))
+    config.geometry in (:transverse,:combined) && (momenta = OOTPhysics.to_cooling_frame.(momenta))
     states = isnothing(config.pumping) ? zeros(Int,config.atom_count) : rand(rng,1:2,config.atom_count)
     local_states = config.pumping isa LocalPumping
     spinors = local_states ? lab_spinor.(states) : nothing
@@ -980,7 +1042,7 @@ end
 
 function with_lasers(config,lasers)
     pumping = config.pumping isa LocalPumping ?
-        LocalPumping(lasers;transverse=config.geometry===:transverse) : config.pumping
+        LocalPumping(lasers;transverse=config.geometry in (:transverse,:combined)) : config.pumping
     fields = ntuple(fieldcount(typeof(config))) do i
         name = fieldname(typeof(config),i)
         name === :molasses_lasers && return lasers
@@ -1204,7 +1266,7 @@ end
 """Plot atom paths in three dimensions, in micrometres."""
 function plot_trajectories_3d(result)
     figure = Figure(size=(950, 800))
-    plot = trajectory_axis(figure[1, 1], result.config.atom_count;cooling_frame=result.config.geometry===:transverse)
+    plot = trajectory_axis(figure[1, 1], result.config.atom_count;cooling_frame=result.config.geometry in (:transverse,:combined))
     update_trajectory_plot!(plot, result)
     return figure
 end
@@ -1262,7 +1324,7 @@ function plot_populations(result)
     axislegend(excited; position=:rt)
     note = if isnothing(result.population_history)
         "Recorded state counts"
-    elseif result.config.geometry===:transverse
+    elseif result.config.geometry in (:transverse,:combined)
         "Expected mF counts in the original grating-frame magnetic basis"
     else
         "Expected laboratory mF counts from recorded spinors"
@@ -1572,7 +1634,7 @@ end # module OOT
 
 if abspath(PROGRAM_FILE) == (@__FILE__) && !isempty(ARGS)
     length(ARGS) in (2,3) && ARGS[1]=="--geometry" ||
-        error("usage: julia OOT.jl --geometry transverse|longitudinal [seed]")
+        error("usage: julia OOT.jl --geometry combined|transverse|longitudinal [seed]")
     geometry = Symbol(lowercase(ARGS[2]))
     import Random
     rng = length(ARGS)==3 ? Random.Xoshiro(parse(Int,ARGS[3])) : Random.default_rng()

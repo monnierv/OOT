@@ -46,7 +46,8 @@ function local_stark_hamiltonians(position, trap)
     Hg, He = zeros(ComplexF64,2,2), zeros(ComplexF64,4,4)
     isnothing(trap) && return Hg,He
     if !isnothing(trap.pair_responses)
-        H = transverse_hamiltonians(trap.pairs,trap.pair_responses,position,has_tensor(trap))
+        H = transverse_hamiltonians(trap.pairs,angled_responses(trap.pair_responses),position,has_tensor(trap))
+        add_displaced_hamiltonians!(H,displaced_responses(trap.pair_responses),position,has_tensor(trap))
         if !all(iszero,trap.background_field)
             B = OOTPhysics.rotated_gratings(trap.pairs) ?
                 OOTPhysics.to_grating_frame(trap.background_field) : trap.background_field
@@ -230,8 +231,9 @@ function local_pumping_step(position,momentum,psi,config,rng; duration=config.ti
     spontaneous = stimulated = 0
     excited_dwell = hazard = 0.0
     shelf_density = isnothing(config.repumper) ? nothing : zeros(ComplexF64,4,4)
+    sources=isnothing(config.auxiliary_loss) ? () : auxiliary_sources(config.trap)
     scattering = isnothing(config.auxiliary_loss) ? nothing :
-        auxiliary_scattering_operator(config.auxiliary_loss,config.trap.pairs,position)
+        auxiliary_scattering_operator(config.auxiliary_loss,sources,position)
     auxiliary_jump = isnothing(stats) ? nothing : sqrt(scattering)
     dark = nothing
     while remaining > 0
@@ -262,7 +264,7 @@ function local_pumping_step(position,momentum,psi,config,rng; duration=config.ti
         remaining -= dt
         iszero(index) && break
         if index>length(cooling_jumps)
-            event = auxiliary_decay_event(rng,config.auxiliary_loss,config.trap.pairs,optical_position,before_jump)
+            event = auxiliary_decay_event(rng,config.auxiliary_loss,sources,optical_position,before_jump)
             stats.events += 1
             stats.aux_recoil_energy += (sum(abs2,event.incoming_recoil)+sum(abs2,event.outgoing_recoil))/(2config.mass)
             momentum = momentum .+ event.incoming_recoil .+ event.outgoing_recoil
@@ -283,7 +285,7 @@ function local_pumping_step(position,momentum,psi,config,rng; duration=config.ti
         spontaneous += excited && index>length(induced)
         stimulated += excited && index<=length(induced)
         recoil = local_scattering_recoil(rng,config.molasses_lasers,excited,index,length(induced))
-        if config.geometry===:transverse && excited && index>length(induced)
+        if config.geometry in (:transverse,:combined) && excited && index>length(induced)
             recoil = OOTPhysics.to_cooling_frame(recoil)
         end
         momentum = momentum .+ recoil
@@ -319,7 +321,11 @@ end
 
 function dressed_stationary(config,position,velocity)
     H = local_stark_hamiltonians(position,config.trap)
-    A = local_optical_operators(config,map(h->eigen(Hermitian(h)),H),velocity,position)
+    return dressed_stationary(config,position,velocity,H,map(h->eigen(Hermitian(h)),H))
+end
+
+function dressed_stationary(config,position,velocity,H,dressed)
+    A = local_optical_operators(config,dressed,velocity,position)
     emission = config.stimulated_emission ? map(adjoint,A) : ()
     G = lindblad_generator(H,(A,(emission...,SPONTANEOUS_OPERATORS...)))
     ρg,ρe = lindblad_stationary(G)

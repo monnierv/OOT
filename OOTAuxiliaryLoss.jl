@@ -50,6 +50,24 @@ function auxiliary_light(pair,position)
     return omega,polarization
 end
 
+# Displaced carriers are incoherent even within each counter-helicity pair.
+function auxiliary_light(beam::NamedTuple,position)
+    x=dot(beam.u,position)-beam.offset
+    y=dot(beam.v,position)
+    amplitude=sqrt(beam.peak)*exp(-beam.falloff*(x*x+y*y)/2)
+    return beam.omega,amplitude.*beam.polarization
+end
+
+auxiliary_sources(trap)=trap.pair_responses isa CombinedResponses ?
+    (filter(p->any(>(0),p.beam.powers),trap.pairs)...,
+     displaced_responses(trap.pair_responses)...) : trap.pairs
+
+function auxiliary_recoil_axis(pair)
+    directions=OOTPhysics.beam_geometry(pair).directions
+    return (directions[1].+directions[2])./2,OOTPhysics.rotated_grating(pair)
+end
+auxiliary_recoil_axis(beam::NamedTuple) = beam.k,true
+
 """Positive scattering-rate operator on ³P₁ F=3/2 (s⁻¹).
 
 Use the bare hyperfine detunings and total recorded ³D₂ linewidth. Pair
@@ -115,11 +133,9 @@ function auxiliary_decay_event(rng,model,pairs,position,psi)
     hfs(m,F) = Atom.hyperfine_energy(m.A_hfs,0.,m.two_j,F,1)
     outgoing = omega + line.freq - only(l.freq for l in YB171.lines if l.from_manifold==3 && l.to_manifold==7) +
                2π*(hfs(p1,3)-hfs(lower,level.two_f))
-    directions = OOTPhysics.beam_geometry(pair).directions
-    # For a coherent shallow-angle pair use its mean photon momentum.
-    k = (directions[1].+directions[2])./2
+    k,rotated = auxiliary_recoil_axis(pair)
     incoming_recoil = (OOTPhysics.HBAR*omega/C0).*k
     outgoing_recoil = (-OOTPhysics.HBAR*outgoing/C0).*emission_direction(rng,2rand(rng)-1)
-    OOTPhysics.rotated_grating(pair) && (outgoing_recoil = OOTPhysics.to_cooling_frame(outgoing_recoil))
+    rotated && (outgoing_recoil = OOTPhysics.to_cooling_frame(outgoing_recoil))
     return (;level,incoming_recoil,outgoing_recoil)
 end

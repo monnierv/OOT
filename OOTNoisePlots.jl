@@ -73,7 +73,8 @@ function plot_noise(files, output; spectra=true, log_time=false)
     spectral = Figure(size=(1100,700))
     sources = (
         ("Differential path (nm²/Hz)",:path,1e9,2000.,:path),
-        ("Intensity (relative²/Hz)",:power,1.,5000.,:power),
+        ("Common intensity (relative²/Hz)",:power_common,1.,5000.,:power),
+        ("Differential intensity (contrast²/Hz)",:power_differential,1.,5000.,:power),
         ("Pointing (µrad²/Hz)",:point,1.,2000.,:point),
         ("Cooling frequency (Hz²/Hz)",:freq,1.,5000.,:cool),
         ("Auxiliary frequency (Hz²/Hz)",:freq,1.,5000.,:aux),
@@ -92,8 +93,14 @@ function plot_noise(files, output; spectra=true, log_time=false)
             elseif result.tag ∉ ("all","adverse",string(group),string(group,"_ac"))
                 continue
             end
-            trace = getproperty(d,key)
-            scale = key===:path ? conversion : getproperty(checkpoint_settings(result),amplitude)
+            trace,scale = if hasproperty(d,key)
+                getproperty(d,key), amplitude===:power ? 1. :
+                    key===:path ? conversion : getproperty(checkpoint_settings(result),amplitude)
+            elseif key===:power_common && hasproperty(d,:power)
+                d.power, checkpoint_settings(result).power
+            else
+                continue
+            end
             trace = key===:freq ? trace[:,amplitude===:cool ? (1:1) : (2:2)] : trace
             spectrum = noise_spectrum(d.t,scale.*trace;fmax=band)
             y = vec(mean(spectrum.psd;dims=2))
