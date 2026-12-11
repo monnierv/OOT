@@ -25,7 +25,7 @@ function model(;wavelength=1479.734e-9,power=51.5e-3,waist=200e-6,separation=wai
         (;k,u,v=cross(k,u))
     end
     # Distinct carriers remove all cross terms in the static beat average.
-    tone_offsets = map(f->(f-5e6,f+5e6),P.PAIR_OFFSETS_HZ)
+    tone_offsets = OOT.DISPLACED_TONE_OFFSETS_HZ
     offsets = collect(Iterators.flatten(tone_offsets))
     @assert allunique(offsets)
     tone_wavelengths = map(pair->map(f->P.C0/(P.C0/wavelength+f),pair),tone_offsets)
@@ -302,8 +302,8 @@ function combined_beat_spacing(displaced,angled)
     angled_carriers = [P.C0/p.beam.wavelength for p in angled.pairs]
     independent = sort!([displaced_frequencies;angled_carriers])
     min_spacing = minimum(diff(independent))
-    min_spacing >= 4.99e6 ||
-        throw(ArgumentError("combined model requires optical groups separated by at least 5 MHz"))
+    min_spacing >= OOT.MIN_CARRIER_SEPARATION_HZ ||
+        throw(ArgumentError("combined model requires optical groups separated by at least $(round(OOT.MIN_CARRIER_SEPARATION_HZ/1e6,digits=2)) MHz"))
     return minimum(abs(f-g) for f in displaced_frequencies for g in angled_carriers)
 end
 

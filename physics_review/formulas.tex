@@ -1,0 +1,494 @@
+\documentclass[10pt]{article}
+\usepackage[margin=2cm]{geometry}
+\usepackage{amsmath,amssymb,bm}
+\usepackage{booktabs}
+\usepackage[hidelinks]{hyperref}
+
+\newcommand{\ket}[1]{\lvert #1\rangle}
+\newcommand{\bra}[1]{\langle #1\rvert}
+\newcommand{\braket}[2]{\langle #1\vert #2\rangle}
+\newcommand{\uv}[1]{\hat{\bm{#1}}}
+\newcommand{\vect}[1]{\bm{#1}}
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\Tr}{\operatorname{Tr}}
+\newcommand{\Var}{\operatorname{Var}}
+
+\title{Formulas implemented in the $^{171}$Yb opto-optical trap (OOT) simulation}
+\author{Extracted from the code during the physics review}
+\date{11 December 2026}
+
+\begin{document}
+\maketitle
+
+\noindent Every formula below is written as the code evaluates it. Each subsection names the source file and function in \code{typewriter}. Where the code makes an approximation, it is stated.
+Status notes refer to \code{physics\_review/README.md}.
+Sections~\ref{sec:field}--\ref{sec:capture} follow the requested order.
+
+\section*{Conventions}
+\begin{itemize}
+\item Electric field $\vect E(\vect r,t)=\operatorname{Re}\!\big[\boldsymbol{\mathcal E}(\vect r)\,e^{-i\omega t}\big]$.
+\item Intensity-normalized complex amplitude $\vect A$, with $|\vect A|^2=I$ and $\boldsymbol{\mathcal E}=\sqrt{2/(c\varepsilon_0)}\,\vect A$.
+\item Spherical unit vectors: $\uv e_{\pm1}=\mp(\uv x\pm i\uv y)/\sqrt2$ and $\uv e_0=\uv z$. A polarization $\boldsymbol\varepsilon$ has absorbed-$\Delta m=q$ components $\varepsilon_q=\uv e_q^{\,*}\!\cdot\boldsymbol\varepsilon$.
+\item Angular-momentum operators $\vect F$ are dimensionless. Hamiltonians in the code are stored as $H/\hbar$ in rad\,s$^{-1}$.
+\item The ground manifold is $^1S_0$, $F=\tfrac12$ (2 states). The cooling excited manifold is $^3P_1$, $F'=\tfrac32$ (4 states). Both use descending-$m$ bases.
+\item In the transverse and combined geometries, the spin basis is the \emph{grating frame}. Vectors are rotated from the Cartesian cooling frame by the proper rotation $R=$\,\code{TRANSVERSE\_Q} ($\det R=+1$): $\vect v_{\rm grating}=R\,\vect v_{\rm cool}$, and tensors transform as $Q\to RQR^{\mathsf T}$.
+\end{itemize}
+
+%=====================================================================
+\section{Electric-field superposition and polarization interference}\label{sec:field}
+\code{OOTPhysics.jl: beam\_geometry, pair\_spin, polarization\_quadrupole}
+
+\paragraph{Angled (coherent) pair.} Grating axis $\uv a$, bisector $\uv b$, half-angle $\theta$:
+\begin{align}
+\uv k_{1,2}&=\pm\sin\theta\,\uv a+\cos\theta\,\uv b, &
+\boldsymbol\varepsilon_1&=\uv a\times\uv b, &
+\boldsymbol\varepsilon_2&=\cos\theta\,\uv a+\sin\theta\,\uv b .
+\end{align}
+The polarizations are orthogonal ($\boldsymbol\varepsilon_1\!\cdot\!\boldsymbol\varepsilon_2=0$), so the pair has no scalar intensity fringe. The pair field is
+\begin{align}
+\vect A(\vect r)&=\sqrt{I_1(\vect r)}\,\boldsymbol\varepsilon_1+\sqrt{I_2(\vect r)}\,e^{-i\Phi(\vect r)}\boldsymbol\varepsilon_2,&
+\Phi(\vect r)&=\vect q\cdot(\vect r-\vect r_0)+\phi,&
+\vect q&=k(\uv k_1-\uv k_2)=2k\sin\theta\,\uv a .
+\end{align}
+The fringe period is $\Lambda=\lambda/(2\sin\theta)$, and the trap-cell half-width is $\lambda/(4\sin\theta)$.
+
+\paragraph{Intensity, photon-spin density and coherency.}
+\begin{align}
+I&=|\vect A|^2=I_1+I_2+2\sqrt{I_1I_2}\,(\boldsymbol\varepsilon_1\!\cdot\!\boldsymbol\varepsilon_2)\cos\Phi,\\
+\vect s&\equiv\tfrac{i}{2}\,\vect A^*\times\vect A=\sqrt{I_1I_2}\,\sin\Phi\;(\boldsymbol\varepsilon_1\times\boldsymbol\varepsilon_2)\qquad(\text{real }\boldsymbol\varepsilon_{1,2}),\\
+\partial_j\vect s&=\sqrt{I_1I_2}\Big[q_j\cos\Phi+\tfrac12\sin\Phi\,\big(\partial_j\ln I_1+\partial_j\ln I_2\big)\Big](\boldsymbol\varepsilon_1\times\boldsymbol\varepsilon_2),\\
+Q_{ij}&=\operatorname{Re}(A_i^*A_j)-\tfrac13\delta_{ij}|\vect A|^2 .
+\end{align}
+For perturbed pairs, $\boldsymbol\varepsilon_{1,2}$ are complex. The code then evaluates $\vect s=\operatorname{Re}[\tfrac i2\vect A^*\times\vect A]$ directly, with
+$\partial_j\vect A=\tfrac12\partial_j\ln I_1\,\vect A_1+(\tfrac12\partial_j\ln I_2-iq_j)\vect A_2$.
+
+\paragraph{Incoherent sum.} Pairs (and displaced tones) at distinct carriers are mutually incoherent. Their beat notes, $\ge 20$\,MHz between pairs and $\ge 6.67$\,MHz to the displaced tones, are dropped:
+\begin{equation}
+I=\sum_p I_p,\qquad \vect s=\sum_p\vect s_p,\qquad Q=\sum_pQ_p,\qquad
+\nu_p=\frac{c}{\lambda}+\{80,100,120\}\,\text{MHz}.
+\end{equation}
+
+\paragraph{Displaced circular tones.} \code{OOTCombined.jl: displaced\_operators}.
+Each tone has propagation $\uv k$ (the pair bisector), grating axis $\uv u$, and $\uv v=\uv k\times\uv u$. The tone carriers are $\nu_p\pm\tfrac{20}{3}$\,MHz.
+\begin{align}
+\vect A_j&=\sqrt{I_j}\,\frac{\uv u-i h_j\uv v}{\sqrt2}, &
+\vect s_j&=\tfrac12 h_jI_j\,\uv k, &
+Q_j&=I_j\Big(\tfrac16\mathbb 1-\tfrac12\uv k\uv k^{\mathsf T}\Big).
+\end{align}
+The tone at $+d/2$ along $\uv u$ has $h_j=-h_p$, and the tone at $-d/2$ has $h_j=+h_p$. Here $h=+1$ means $\sigma^-$ about $\uv k$.
+
+%=====================================================================
+\section{Gaussian beam field and intensity profiles}
+\code{OOTPhysics.jl: gaussian\_at, cooling\_envelope}; \code{OOTCombined.jl}; \code{OOTRepumping.jl: repump\_rate}
+
+For a beam along $\uv k$ with waist position $\vect r_0$:
+\begin{align}
+z&=\uv k\cdot(\vect r-\vect r_0), \qquad \boldsymbol\rho=\vect r-\vect r_0-z\uv k,\qquad z_R=\frac{\pi w_0^2}{\lambda},\qquad w^2(z)=w_0^2\Big(1+\frac{z^2}{z_R^2}\Big),\\
+I(\vect r)&=\frac{2P}{\pi w^2(z)}\exp\!\Big(-\frac{2\rho^2}{w^2(z)}\Big),\qquad |\vect A|=\sqrt{I},\\
+\nabla\ln I&=\Big(\frac{2\rho^2}{w^2}-1\Big)\frac{2z}{z_R^2(1+z^2/z_R^2)}\,\uv k-\frac{4\boldsymbol\rho}{w^2}.
+\end{align}
+The Gouy phase and wavefront curvature are omitted. This is justified because $z_R\approx85$\,mm at $w_0=200\,\mu$m.
+
+\textbf{Cooling beams} use a constant waist: $I=I_0\,e^{-2\rho^2/w^2}$, with peak $I_0=0.75\,I_{\rm sat}$ and $w=5$\,mm.
+
+\textbf{Displaced tones} (power $P$ split over $N=6$ tones):
+\begin{equation}
+I_j=\frac{2P}{N\pi w^2}\exp\!\Big\{-\frac{2}{w^2}\big[(\uv u\cdot\vect r\mp d/2)^2+(\uv v\cdot\vect r)^2\big]\Big\}.
+\end{equation}
+
+%=====================================================================
+\section{Polarizabilities and the scalar, vector and tensor AC Stark Hamiltonian}
+\code{PolarizabilityExplorer.jl}; \code{OOTTransverse.jl: transverse\_hamiltonians}; \code{OOT.jl: tensor\_hamiltonian}
+
+\paragraph{Polarizabilities} (Le Kien \emph{et al.}, EPJD 67, 92 (2013)). The laser angular frequency is $\omega$. For each intermediate hyperfine level $n$, $\omega_n$ is the \emph{signed} transition frequency (negative for lower levels), and $d_n^2=|\langle F_n\|d\|F\rangle|^2$.
+\begin{align}
+\alpha_s&=\sum_n\frac{d_n^2}{3(2F+1)}\,\frac{2\omega_n}{\hbar(\omega_n^2-\omega^2)},\\
+\alpha_v&=\alpha(\sigma^+)-\alpha(\sigma^-)\big|_{m=F}
+=\sum_{n,\;m_n=F\pm1}(\pm1)\,|\bra{n}d_{\pm}\ket{F,F}|^2\,\frac{2\omega}{\hbar(\omega_n^2-\omega^2)},\\
+\alpha_T&=\sum_n(-1)^{F+F_n}\sqrt{\frac{10F(2F-1)}{3(F+1)(2F+1)(2F+3)}}
+\begin{Bmatrix}1&1&2\\F&F&F_n\end{Bmatrix} d_n^2\,\frac{2\omega_n}{\hbar(\omega_n^2-\omega^2)} .
+\end{align}
+For lower intermediate states, the sign in $\alpha_v$ enters through $\Delta m=-q$.
+
+\paragraph{AC Stark Hamiltonian} of manifold $F$, for one coherent field $\vect A$:
+\begin{equation}
+\boxed{\;H_{\rm S}=-\frac{\alpha_sI}{2c\varepsilon_0}\,\mathbb 1
++\frac{\alpha_v}{2c\varepsilon_0F}\,\vect s\cdot\vect F
+-\frac{3\alpha_T}{2c\varepsilon_0F(2F-1)}\sum_{ij}Q_{ij}\,\tfrac12\{F_i,F_j\}\;}
+\end{equation}
+This is equivalent to $H=-\tfrac14|\mathcal E|^2\big\{\alpha_s-i\alpha_v(\vect u^*\!\times\vect u)\cdot\vect F/(2F)+\alpha_T[\dots]\big\}$.
+
+For $F=\tfrac32$, the tensor prefactor is $3/[F(2F-1)]=1$. The code uses $-\alpha_T/(2c\varepsilon_0)$ there. There is no tensor term for $F=\tfrac12$.
+
+The code's form agrees with explicit second-order perturbation theory,
+\begin{equation}
+\bra a H\ket b=-\frac14\sum_n\left[\frac{\bra a\vect d\cdot\boldsymbol{\mathcal E}^*\ket n\bra n\vect d\cdot\boldsymbol{\mathcal E}\ket b}{\hbar(\omega_n-\omega)}
++\frac{\bra a\vect d\cdot\boldsymbol{\mathcal E}\ket n\bra n\vect d\cdot\boldsymbol{\mathcal E}^*\ket b}{\hbar(\omega_n+\omega)}\right],
+\end{equation}
+to a relative error of $2\times10^{-16}$ (\code{checks/brute.jl}).
+
+%=====================================================================
+\section{Fictitious magnetic field from the vector Stark shift}
+\code{OOTPhysics.jl: vector\_stark\_scale, manifold\_observables}
+\begin{align}
+\vect B_{\rm fict}&=\frac{\alpha_v}{2c\varepsilon_0F\,g_F\mu_B}\,\vect s
+=\frac{\alpha_v}{4c\varepsilon_0F\,g_F\mu_B}\,i(\vect A^*\times\vect A),
+\qquad H_V=g_F\mu_B\,\vect B_{\rm fict}\cdot\vect F,\\
+\partial_j B_{{\rm fict},i}&=\frac{\alpha_v}{2c\varepsilon_0Fg_F\mu_B}\partial_js_i .
+\end{align}
+The gradient used for the helicity choice is \code{vector\_gradient\_diagonal}. It is the projection of $\partial_j H_e$ onto $F_i$ (the scalar and tensor terms drop out):
+\begin{equation}
+G_{ij}=\frac{\Tr(\partial_jH_e\,F_i)}{\Tr(F_i^2)},\qquad
+\partial_jB_{{\rm fict},i}=\frac{\hbar G_{ij}}{g_{F'}\mu_B}.
+\end{equation}
+Sullivan \emph{et al.} write $\vect B_{\rm eff}=i(\vect E\times\vect E^*)\alpha^V/(4g_F\mu_BF)$. This is the same physics, but with different conventions for the field amplitude and the sign of $\alpha^V$.
+
+%=====================================================================
+\section{Zeeman Hamiltonian}
+\code{OOTLocalPumping.jl: local\_stark\_hamiltonians} (background field); \code{Atom.jl}
+\begin{align}
+H_Z&=g_F\mu_B\,\vect B\cdot\vect F,&
+g_F&=g_J\frac{F(F+1)+J(J+1)-I(I+1)}{2F(F+1)},\\
+g_{F'}(^3P_1,F'=\tfrac32)&=0.995,& g_F(^1S_0)&=-\mu_I/(I\mu_B)=-5.36\times10^{-4}.
+\end{align}
+The nuclear term in $g_{F'}$ is neglected.
+
+%=====================================================================
+\section{AC Stark Hamiltonian of the full optical configuration}
+\code{OOTTransverse.jl: transverse\_hamiltonians}; \code{OOTCombined.jl: add\_displaced\_hamiltonians!}
+
+For manifold $m\in\{g,e\}$, summed over angled pairs $p$ and displaced tones $j$, each with its own polarizabilities at its own carrier frequency:
+\begin{equation}
+H_{\rm S}^{(m)}(\vect r)=\sum_{p}H_{\rm S}^{(m)}\big[\alpha^{(m)}(\nu_p);I_p,\vect s_p,Q_p\big]+\sum_{j}H_{\rm S}^{(m)}\big[\alpha^{(m)}(\nu_j);I_j,\vect s_j,Q_j\big].
+\end{equation}
+
+%=====================================================================
+\section{Total internal-state Hamiltonian}
+There is no optical coherence between manifolds, so the Hamiltonian is block diagonal:
+\begin{equation}
+H=H_g\oplus H_e,\qquad H_m(\vect r)=H_{\rm S}^{(m)}(\vect r)+H_Z^{(m)} .
+\end{equation}
+The bare optical frequency enters only through the detuning (Sec.~\ref{sec:detuning}).
+The hyperfine energies are given by the Casimir formula ($B_{\rm hfs}=0$ for $I=\tfrac12$):
+\begin{equation}
+E_{\rm hfs}(F)=\tfrac12A_{\rm hfs}K,\qquad K=F(F+1)-I(I+1)-J(J+1).
+\end{equation}
+The cooling resonance is $\nu_0=\nu(^1S_0\!\to\!{}^3P_1\ \text{centroid})+A_{\rm hfs}/2$.
+
+%=====================================================================
+\section{Hyperfine transition matrix elements and selection rules}
+\code{PolarizabilityExplorer.jl: hyperfine\_dipole2}; \code{OOTAuxiliaryLoss.jl}; \code{OpticalPumping.jl}
+
+Reduced matrix elements are in the Racah convention. The upper level is $u$, the lower level $l$, and $A$ is the partial Einstein coefficient:
+\begin{align}
+|\langle J_u\|d\|J_l\rangle|^2&=\frac{3\pi\varepsilon_0\hbar c^3(2J_u+1)A}{\omega^3},\\
+|\langle F\|d\|F'\rangle|^2&=(2F+1)(2F'+1)\begin{Bmatrix}J&F&I\\F'&J'&1\end{Bmatrix}^2|\langle J\|d\|J'\rangle|^2,\\
+\bra{F'm'}d_q\ket{Fm}&=(-1)^{F'-m'}\begin{pmatrix}F'&1&F\\-m'&q&m\end{pmatrix}\langle F'\|d\|F\rangle .
+\end{align}
+Selection rules (\code{Atom.jl: e1\_allowed, build\_transitions}):
+\begin{itemize}
+\item opposite parity;
+\item $|\Delta J|\le1$, excluding $J=0\to0$;
+\item $|\Delta F|\le1$, excluding $F=0\to0$;
+\item $\Delta m=q\in\{-1,0,+1\}$.
+\end{itemize}
+The cooling-line amplitudes are normalized to the stretched transition (Condon--Shortley signs). In the table, $D_q$ is the matrix of $\bra{e}D_q\ket{g}$:
+\begin{center}
+\begin{tabular}{lccc}\toprule
+ & $q=-1$ & $q=0$ & $q=+1$\\\midrule
+from $m=-\tfrac12$ & $\to-\tfrac32$: $1$ & $\to-\tfrac12$: $\sqrt{2/3}$ & $\to+\tfrac12$: $\sqrt{1/3}$\\
+from $m=+\tfrac12$ & $\to-\tfrac12$: $\sqrt{1/3}$ & $\to+\tfrac12$: $\sqrt{2/3}$ & $\to+\tfrac32$: $1$\\\bottomrule
+\end{tabular}
+\end{center}
+These satisfy $\sum_q D_qD_q^\dagger=\mathbb 1_e$.
+
+%=====================================================================
+\section{Dressed-state transition strengths}
+\code{OOTLocalPumping.jl: cooling\_jones, cooling\_dipole, local\_optical\_operators}
+
+Diagonalize $H_g=\sum_jG_j\ket{g_j}\bra{g_j}$ and $H_e=\sum_iE_i\ket{e_i}\bra{e_i}$ (in rad\,s$^{-1}$). For beam $b$ with polarization $\boldsymbol\varepsilon_b$:
+\begin{align}
+\boldsymbol\varepsilon_b&=\frac{\uv u+ih_b\uv v}{\sqrt2}\quad(\uv v=\uv a_b\times\uv u;\ h_b=+1\text{ is }\sigma^+\text{ about the stored }+\uv a_b\text{ axis}),\\
+D_b&=\sum_q(\uv e_q^{\,*}\!\cdot\boldsymbol\varepsilon_b)\,D_q,\qquad
+d^{(b)}_{ij}=\bra{e_i}D_b\ket{g_j},\qquad S^{(b)}_{ij}=|d^{(b)}_{ij}|^2 .
+\end{align}
+
+%=====================================================================
+\section{Effective transition detuning}\label{sec:detuning}
+\code{OOTLocalPumping.jl: cooling\_detuning, dressed\_beam\_operator!}
+
+The dressed eigenvalues $E_i$ and $G_j$ contain the scalar, vector, tensor and Zeeman shifts:
+\begin{equation}
+\Delta^{(b)}_{ij}=2\pi(\nu_b-\nu_0)-k_b\,\uv k_b\cdot\vect v-(E_i-G_j).
+\end{equation}
+The \emph{legacy effective model} (\code{OOTPhysics.cooling\_response}, \code{OOT.trap\_saturation}) instead uses a unit-$\Delta m$ heuristic:
+\begin{equation}
+\delta_\pm=\delta\mp k\,\uv d\cdot\vect v\mp h\,\frac{g_{F'}\mu_B}{\hbar}\,\vect B_{\rm fict}\cdot\uv d .
+\end{equation}
+
+%=====================================================================
+\section{Saturation parameters and power broadening}
+\code{OpticalPhysics.jl: saturation\_intensity}; \code{OOTPhysics.jl}; \code{MolassesCapture.jl: rates}
+\begin{align}
+I_{\rm sat}&=\frac{\pi hc\Gamma}{3\lambda^3}=1.39\ \text{W/m}^2,\qquad s_b(\vect r)=\frac{I_b(\vect r)}{I_{\rm sat}},\qquad \Gamma=2\pi\times183\ \text{kHz},\\
+\rho_{ee}&=\frac{s/2}{1+s+4\Delta^2/\Gamma^2}\quad\text{(two-level)},\qquad \Gamma_{\rm eff}=\Gamma\sqrt{1+s}.
+\end{align}
+The state-resolved model has no explicit $s$ in any denominator. Saturation and power broadening emerge from stimulated emission and from depletion of the ground-state population.
+
+Effective heuristic (cross-saturation):
+\begin{equation}
+s^{\rm eff}_b=\frac{s_b}{1+4\delta_b^2/\Gamma^2},\qquad R_b=\frac{\Gamma}{2}\,\frac{s^{\rm eff}_b}{1+\sum_{b'}s^{\rm eff}_{b'}} .
+\end{equation}
+Molasses-capture model:
+\begin{equation}
+R_b=\frac{\Gamma}{2}\,\frac{s_b}{1+\sum_{b'}s_{b'}+4(\delta\mp kv_b)^2/\Gamma^2}.
+\end{equation}
+
+%=====================================================================
+\section{Photon absorption rates}
+\code{OOTLocalPumping.jl: dressed\_beam\_operator!}
+
+Absorption jump operator for beam $b$:
+\begin{equation}
+\mathcal A_b=\sum_{ij}\ket{e_i}\;d^{(b)}_{ij}\sqrt{\frac{\Gamma s_b(\vect r)/2}{1+4(\Delta^{(b)}_{ij})^2/\Gamma^2}}\;\bra{g_j},
+\qquad R^{\rm abs}_b=\|\mathcal A_b\psi_g\|^2 .
+\end{equation}
+For a single dressed state this gives $R=\tfrac{\Gamma}{2}s\,S_{ij}/(1+4\Delta_{ij}^2/\Gamma^2)$. The approximation is that the real $\sqrt{\text{Lorentzian}}$ replaces the complex amplitude $\propto(\Delta+i\Gamma/2)^{-1}$. That drops the dispersive part, i.e.\ the light shift from the 556\,nm beams.
+
+Legacy rate equations (\code{OpticalPumping.PumpModel}):
+\begin{equation}
+R_{g\to e}=\frac{\Gamma}{2}\,s\,p_q\,|{\rm CG}|^2\,\frac{1}{1+4\delta^2/\Gamma^2},\qquad p_q=|\uv e_q^{\,*}\!\cdot\boldsymbol\varepsilon|^2 .
+\end{equation}
+
+%=====================================================================
+\section{Stimulated emission rates}
+\begin{equation}
+R^{\rm stim}_b=\|\mathcal A_b^\dagger\psi_e\|^2 .
+\end{equation}
+These are the same Lorentzian-weighted amplitudes as absorption. With them, the rate model reproduces $\rho_{ee}=\tfrac{s/2}{1+s+4\Delta^2/\Gamma^2}$ exactly. Stimulated emission is on by default for the transverse and combined geometries.
+
+%=====================================================================
+\section{Spontaneous emission rates and branching ratios}
+\code{OOTLocalPumping.jl: SPONTANEOUS\_OPERATORS}; \code{Atom.jl}; \code{OOTRepumping.jl: dipole\_branch}
+\begin{align}
+L_q&=\sqrt\Gamma\,D_q^\dagger,\qquad \sum_q L_q^\dagger L_q=\Gamma\,\mathbb 1_e,\qquad
+P(e\to g_m)=\sum_q|\bra{g_m}D_q^\dagger\ket{e}|^2,\\
+b_{\rm line}&=\frac{A_k}{\sum_{k'\to\text{same upper}}A_{k'}},\\
+b(F_u m_u\to F_l m_l)&=(2J_u+1)(2F_l+1)(2F_u+1)\begin{Bmatrix}J_l&J_u&1\\F_u&F_l&I\end{Bmatrix}^2\begin{pmatrix}F_u&1&F_l\\-m_u&q&m_l\end{pmatrix}^2,
+\qquad\sum_{F_l,m_l}b=1 .
+\end{align}
+
+%=====================================================================
+\section{Stochastic photon-scattering event probabilities}
+\code{OOTLocalPumping.jl: no\_jump\_propagator, sample\_quantum\_jump}
+
+This is the Monte-Carlo wave-function method. The jump operators are $\{\mathcal A_b\}$ in the ground manifold and $\{\mathcal A_b^\dagger,L_q,(L_{\rm aux})\}$ in the excited manifold:
+\begin{align}
+H_{\rm eff}&=H_m-\frac{i}{2}\sum_kL_k^\dagger L_k,\qquad \tilde\psi(t)=e^{-iH_{\rm eff}t}\psi(0),\\
+t_{\rm jump}&:\ \|\tilde\psi(t_{\rm jump})\|^2=r,\quad r\sim U(0,1)\ \text{(found by bisection)},\\
+P(k)&=\frac{\|L_k\tilde\psi\|^2}{\sum_{k'}\|L_{k'}\tilde\psi\|^2},\qquad \psi\to\frac{L_k\tilde\psi}{\|L_k\tilde\psi\|}.
+\end{align}
+Legacy thinning (\code{OOT.trap\_step}): waits are drawn as $\tau\sim{\rm Exp}(R_{\max})$ with $R_{\max}=\sum_b\tfrac\Gamma2 s_b/(1+s_b)$, and a candidate event on beam $b$ is accepted with probability $R_b/R_b^{\max}$.
+
+Molasses capture: $N\sim{\rm Poisson}(\sum_bR_b\Delta t)$. For $\sum_bR_b\Delta t\ge12$ the kick is drawn from a Gaussian with
+$\langle\Delta v_i\rangle=v_r\Delta t\,(R_{i+}-R_{i-})$ and
+$\Var(\Delta v_i)=v_r^2\Delta t\,(R_{i+}+R_{i-}+\tfrac13\sum_bR_b)$, where $v_r=\hbar k/m$.
+
+%=====================================================================
+\section{Mean scattering force}
+\code{OOTLocalPumping.jl: lindblad\_generator, dressed\_stationary}
+\begin{align}
+\dot\rho_m&=-i[H_m,\rho_m]-\tfrac12\{\textstyle\sum_kL_k^\dagger L_k,\rho_m\}+\sum_{k:\,m'\to m}L_k\rho_{m'}L_k^\dagger,\\
+\vect F_{\rm scat}&=\sum_b\hbar k_b\uv k_b\Big[\Tr(\mathcal A_b\rho_g\mathcal A_b^\dagger)-\Tr(\mathcal A_b^\dagger\rho_e\mathcal A_b)\Big].
+\end{align}
+Here $\rho$ is the steady state, obtained by trace-preserving projection onto the null space.
+
+Effective model: $\vect F=\hbar k\sum_{\rm pairs}(R_+-R_-)\uv d$. Two-level reference: $F=\hbar k\tfrac\Gamma2\,s/(1+s+4\delta^2/\Gamma^2)$.
+
+Linearization (\code{OOT.local\_force\_coefficients}):
+\begin{equation}
+J_{ij}=\frac{\partial F_i}{\partial x_j},\qquad \beta_{ij}=-\frac{\partial F_i}{\partial v_j}\quad\text{(central differences)},\qquad
+\dot{\vect y}=\begin{pmatrix}0&\mathbb 1\\J/m&-\beta/m\end{pmatrix}\vect y,\qquad\text{stable}\iff\max\operatorname{Re}\lambda<0 .
+\end{equation}
+
+%=====================================================================
+\section{Photon recoil momentum and emission angular distribution}
+\code{OOTLocalPumping.jl: local\_scattering\_recoil}; \code{OOT.jl: emission\_direction}; \code{OOTAuxiliaryLoss.jl}
+\begin{align}
+\Delta\vect p_{\rm abs}&=+\frac{h\nu_b}{c}\uv k_b,\qquad \Delta\vect p_{\rm stim}=-\frac{h\nu_b}{c}\uv k_b,\qquad
+\Delta\vect p_{\rm spont}=-\frac{h}{\lambda_0}\uv n,\\
+\uv n&=\big(\cos\vartheta,\ \sin\vartheta\cos\varphi,\ \sin\vartheta\sin\varphi\big),\quad \cos\vartheta=2u_1-1,\quad \varphi=2\pi u_2,\qquad \frac{dP}{d\Omega}=\frac1{4\pi}.
+\end{align}
+The code samples isotropically. The physical dipole patterns, $\tfrac3{16\pi}(1+\cos^2\vartheta)$ for $\sigma$ and $\tfrac3{8\pi}\sin^2\vartheta$ for $\pi$, are not used.
+
+Auxiliary Raman scattering:
+\begin{equation}
+\Delta\vect p=\frac{\hbar\omega_{\rm in}}{c}\uv b-\frac{\hbar\omega_{\rm out}}{c}\uv n,\qquad
+\omega_{\rm out}=\omega_{\rm in}+(E_i-E_f)/\hbar,
+\end{equation}
+where $\uv b$ is the pair bisector (or the tone $\uv k$).
+
+%=====================================================================
+\section{Spin precession and internal-state evolution}
+Between jumps the spinor evolves under $\tilde\psi(t)=e^{-iH_{\rm eff}t}\psi$ (an eigen-decomposition of the non-Hermitian generator, with a matrix-exponential fallback). The Hermitian part produces precession about the local light-shift axis:
+\begin{equation}
+i\dot\psi=H_m\psi\ \Rightarrow\ \text{Larmor-like rate }\Omega_L=\frac{\alpha_v|\vect s|}{2c\varepsilon_0F\hbar}=\frac{g_F\mu_B|\vect B_{\rm fict}|}{\hbar},
+\end{equation}
+plus the tensor and Zeeman terms. $H_m$ is held fixed over each mechanical step $\Delta t$, while the Doppler terms are refreshed after every jump.
+
+%=====================================================================
+\section{Optical pumping probabilities}
+\begin{itemize}
+\item \textbf{State-resolved model:} the pumping probabilities are the jump probabilities $P(k)$ above. The final ground state after decay is $L_q\psi_e/\|L_q\psi_e\|$, with $P(q)=\|L_q\psi_e\|^2/\Gamma$.
+\item \textbf{Legacy model:} each channel's probability is $P(k)=R_k/\sum_{k'}R_{k'}$, using the rates of the absorption section. The steady state is the null vector of the rate generator $W$, with $W_{fi}=R_{i\to f}$ and $W_{ii}=-\sum_fR_{i\to f}$.
+\end{itemize}
+
+%=====================================================================
+\section{Auxiliary excitation and metastable-state leakage}
+\code{OOTAuxiliaryLoss.jl}
+
+This is off-resonant excitation of $^3P_1(F=\tfrac32)\to(6s5d)^3D_2(F'')$ by the auxiliary light, roughly 58\,GHz from resonance:
+\begin{align}
+\hat W(\vect r)&=\sum_{\text{sources }s}\ \sum_{F''}\frac{2}{c\varepsilon_0\hbar^2}\,
+\frac{\Gamma_D}{\Gamma_D^2+4(\omega_s-\omega_{F''})^2}\;\mathcal D_{s,F''}^\dagger\mathcal D_{s,F''},
+\qquad \mathcal D_{s,F''}=\sum_q(\uv e_q^{\,*}\!\cdot\vect A_s)\,D_q^{(F'')},\\
+R_{\rm aux}&=\bra{\psi_e}\hat W\ket{\psi_e},\qquad \Gamma_D=\sum_JA(^3D_2\!\to{}^3P_J),\qquad b_{P_2}=\frac{A(^3D_2\!\to{}^3P_2)}{\Gamma_D}\approx0.122,\\
+\mathcal H&=b_{P_2}\!\int_{\rm excited}\!R_{\rm aux}\,dt,\qquad P_{\rm loss}=1-e^{-\mathcal H}\quad\text{(hazard mode)},\qquad L_{\rm aux}=\hat W^{1/2}\quad\text{(resolved mode)}.
+\end{align}
+This is equivalent to $\Gamma_D\Omega^2/(\Gamma_D^2+4\Delta^2)$ with $\Omega^2=2|\langle\vect d\cdot\vect A\rangle|^2/(c\varepsilon_0\hbar^2)$. The hyperfine paths are added incoherently. The decay products are drawn from the branching expressions of the spontaneous-emission section.
+
+%=====================================================================
+\section{Repumping rates}
+\code{OOTRepumping.jl}
+
+This is $^3P_2\to(6s6d)^3D_2$ at 496.83\,nm. LS-coupling weights:
+\begin{align}
+w_J&=(2J+1)\begin{Bmatrix}1&J&1\\2&2&1\end{Bmatrix}^2\omega_J^3,\qquad
+\Gamma_{\rm rep}=\frac{A(^3P_1\!\leftarrow\!{}^3D_2)_{\rm Atom.jl}}{w_1/(w_1+w_2)}\approx3.95\times10^7\,\text{s}^{-1},\qquad
+A_J=\Gamma_{\rm rep}(1-b_{\rm other})\frac{w_J}{w_1+w_2},\\
+d^2_{lu}&=\frac{3\pi\varepsilon_0\hbar c^3A_2\,b(u\to l)}{\omega_2^3},\qquad
+R_{l\to u}=\frac{2d^2_{lu}\,p_q\,I(\vect r)}{c\varepsilon_0\hbar^2\Gamma_{\rm rep}}\,\frac{1}{1+4\delta^2/\Gamma_{\rm rep}^2},\qquad
+\delta=\omega_L-\omega_{lu}-\frac{\omega_L}{c}\uv k\cdot\vect v .
+\end{align}
+The stimulated rate equals the absorption rate. Spontaneous decay $u\to l$ occurs at $A_J\,b(u\to l)$. The $^3P_1(F=\tfrac12)$ level returns to the ground state at $\Gamma\,b$.
+
+%=====================================================================
+\section{State-dependent conservative optical forces}
+\code{OOTLocalPumping.jl: stark\_derivatives, spinor\_force}; \code{OOT.jl: local\_mean\_force}
+\begin{align}
+\vect F_{\rm cons}&=-\hbar\,\bra{\psi}\nabla H_m\ket{\psi}+m\vect g,\qquad
+\partial_jH\approx\frac{H(\vect r+\delta\uv e_j)-H(\vect r-\delta\uv e_j)}{2\delta},\quad\delta=0.1\,\mu\text{m},\\
+\langle\vect F_{\rm cons}\rangle_{\rm ss}&=-\hbar\sum_m\Tr(\rho_m\nabla H_m).
+\end{align}
+The scalar, vector and tensor terms all contribute. The gradient is evaluated in the grating frame and mapped back with the chain rule $\partial_{x_i}=\sum_j(\uv a_j)_i\,\partial_{s_j}$.
+
+Legacy fixed-axis model: $U=\alpha_vm_F(\vect s\cdot\uv n)/(2c\varepsilon_0F)$ and $\vect F=-g_F\mu_Bm_F\nabla B_x$.
+
+%=====================================================================
+\section{Mechanical equations of motion and numerical integration}
+\code{OOTLocalPumping.jl: advance\_motion}; \code{OOTRepumping.jl: auxiliary\_drift}; \code{MolassesCapture.jl: propagate}
+
+\textbf{Velocity Verlet}, over the interval $\Delta t$ to the next jump or to the end of the step:
+\begin{align}
+\vect x_{n+1}&=\vect x_n+\frac{\Delta t}{m}\Big(\vect p_n+\tfrac12\vect F_n\Delta t\Big),&
+\vect p_{n+1}&=\vect p_n+\tfrac12(\vect F_n+\vect F_{n+1})\Delta t,
+\end{align}
+followed by $\vect p\to\vect p+\Delta\vect p_{\rm recoil}$ at each jump. Two quantities are frozen for each mechanical step $\Delta t_{\rm mech}=10\,\mu$s: the optical Hamiltonian and $\nabla H$.
+The resulting lag gives anti-damping of relative size $\approx J\Delta t_{\rm mech}/(2\beta)$.
+
+\textbf{Dark states} ($^3P_2$ and others): $\vect x\to\vect x+\vect p\Delta t/m+\tfrac12\vect g\Delta t^2$ and $\vect p\to\vect p+m\vect g\Delta t$.
+
+\textbf{Molasses capture:} $\vect x\to\vect x+\Delta t(\vect v+\tfrac12\Delta\vect v)$ and $\vect v\to\vect v+\Delta\vect v$. Gravity enters as $\Delta v_z\mathrel{-}=g\Delta t$.
+
+%=====================================================================
+\section{Technical-noise power spectral densities and time series}
+\code{OOTTechnicalNoise.jl}
+
+PSD shapes (one-sided):
+\begin{equation}
+S(f)\propto1,\quad f^{-1},\quad f^{-2},\quad\frac{1}{1+(f/f_c)^2},\quad\frac{f^{-1}}{1+(f/f_c)^2},\quad
+e^{-(f-f_0)^2/(2\sigma_f^2)}\ \text{(vibration peaks)} .
+\end{equation}
+\textbf{Fourier synthesis} (\code{FourierNoise}). Each component $c$ has weight $w_c$. Its band is split into log-spaced bins, with $f_i$ drawn uniformly in bin $i$ and $p_i=S(f_i)\Delta f_i$:
+\begin{equation}
+x(t)=x_0+\sum_i a_i\cos(2\pi f_it+\pi\varphi_i),\qquad
+a_i=\sigma\sqrt{\frac{2P_i}{\sum_kP_k}},\quad P_i=w_c\frac{p_i}{\sum_{i\in c}p_i},\quad\varphi_i\sim U(0,2),\qquad\langle x^2\rangle-x_0^2=\sigma^2 .
+\end{equation}
+\textbf{Correlated channels:} $x_k=\sqrt\rho\,\xi_{\rm shared}+\sqrt{1-\rho}\,\xi_k$.
+
+\textbf{Grid synthesis} (\code{noise\_trace}):
+\begin{equation}
+x_k(t)=\sum_f\sqrt{S(f)\Delta f}\,\big[(L\boldsymbol\xi_s)_k\sin2\pi ft+(L\boldsymbol\xi_c)_k\cos2\pi ft\big],
+\end{equation}
+where $LL^{\mathsf T}=C$, $\xi\sim\mathcal N(0,1)$, and the result is renormalized to the target RMS.
+
+\textbf{Periodogram:}
+\begin{equation}
+\hat S(f)=\frac{2\Delta t}{N}\Big[\Big|\sum_nx_n\sin2\pi ft_n\Big|^2+\Big|\sum_nx_n\cos2\pi ft_n\Big|^2\Big],
+\end{equation}
+with $\Delta t/N$ at the Nyquist bin.
+
+%=====================================================================
+\section{Optical phase noise from differential path-length fluctuations}
+\code{OOTTechnicalNoise.jl: relative\_phase}; \code{OOTNoiseStudy.jl: build\_schedule}; \code{OOTPathNoise.jl}
+
+Within a coherent pair $p$:
+\begin{equation}
+\Phi_p(t)=\phi_p+2\pi\Big[\frac{\Delta L_p(t)}{\lambda_p}-\int_0^t\Delta\nu_p\,dt'\Big]+\phi^{\rm EOM}_p(t)
++2\pi\tau_d\,\delta\nu_{\rm aux}(t)+k_p\ell\big(\uv k_1'\!\cdot\uv k_1-\uv k_2'\!\cdot\uv k_2\big).
+\end{equation}
+Here $\Delta\nu_p=\nu_1-\nu_2$; the differential delay is $\tau_d=0.2\,\text{m}/c$; and $\ell=0.2$\,m is the pivot distance for the pointing perturbation $\uv k\to\uv k'$.
+
+Pointing is applied by the Rodrigues minimal rotation: with $\vect a=\uv k\times\uv k'$, $\vect e\to\vect e+\vect a\times\vect e+\vect a\times(\vect a\times\vect e)/(1+\uv k\cdot\uv k')$.
+
+2D path model: $\phi\to\phi+2\pi(L_{\rm common}+\sigma L_{\rm mismatch}/2)/\lambda$, with $\sigma=\pm1$.
+
+%=====================================================================
+\section{Trap displacement from relative optical phase}
+\code{OOTNoiseStudy.jl: build\_schedule (center)}
+
+The fringe pattern is invariant when $\vect q_p\cdot\vect r+\phi_p$ is constant for every pair $p$, so
+\begin{equation}
+\mathsf G\,\vect r_c=-\Delta\boldsymbol\phi,\qquad \mathsf G_{p,:}=k_p(\uv k_1-\uv k_2)_p^{\mathsf T},\qquad
+\vect r_c=-\mathsf G^{-1}\Delta\boldsymbol\phi .
+\end{equation}
+Along a single grating:
+\begin{equation}
+\Delta x=\frac{\Delta\phi}{2k\sin\theta}=\frac{\Lambda}{2\pi}\Delta\phi=\frac{\Delta L}{2\sin\theta}.
+\end{equation}
+For example, $\Delta L=20$\,nm at $\theta=10$\,mrad gives $\Delta x=1\,\mu$m. The equal per-axis budget is $\sigma_L=2\sin\theta\,\sigma_x/\sqrt3$, which is 11.5\,nm for $\sigma_x=1\,\mu$m.
+
+%=====================================================================
+\section{Temperature and RMS cloud radius}
+\code{OOT.jl: cloud\_summary, transverse\_confinement, simulate}
+\begin{align}
+T_i&=\frac{m}{k_B}\Var(v_i)\quad\text{(population variance about the mean)},\qquad T=\tfrac13\sum_iT_i,\\
+r_{\rm rms}&=\sqrt{\langle|\vect r|^2\rangle},\qquad r_{\rm rms}^{(1/2)}=\sqrt{\langle|\vect r|^2\rangle_{\text{closest }\lceil N/2\rceil}},\qquad r_{\rm rms,i}=\sqrt{\langle(\uv a_i\cdot\vect r)^2\rangle}\ \text{(principal axes)}.
+\end{align}
+\textbf{Initial conditions:}
+\begin{itemize}
+\item momenta $p_i\sim\mathcal N(0,mk_BT_0)$;
+\item positions uniform in a sphere, $r=Ru^{1/3}$ with $R=0.7\lambda/(4\sin\theta)$ by default;
+\item or uniform in a shell, $r=[r_{\rm lo}^3+u(r_{\rm hi}^3-r_{\rm lo}^3)]^{1/3}$;
+\item or Gaussian, $x_i\sim\mathcal N(0,\sigma_x^2)$.
+\end{itemize}
+
+%=====================================================================
+\section{Capture, retention, loss and tweezer-loading criteria}\label{sec:capture}
+\code{OOT.jl: outside\_escape\_bounds, simulate}; \code{MolassesCapture.jl: crossing, propagate}; study scripts in \code{results/}
+\begin{itemize}
+\item \textbf{Escape:} $|\vect r|>r_{\rm esc}$, which is 10\,mm by default and 1\,mm in the combined studies. With the waist cutoff on (the transverse default), an atom also escapes if $\max_i|\uv a_i\cdot\vect r|>w_{\min}$, the smallest auxiliary waist, measured in grating coordinates.
+\item \textbf{Cell containment:} $\max_i|\uv a_i\cdot(\vect r-\vect r_{\rm site})|\le\lambda/(4\sin\theta)$. A \emph{sustained} atom satisfies this at every step. An \emph{endpoint} atom satisfies it at the final time and has not escaped or been lost. The time of first exit is recorded.
+\item \textbf{Loss:} the atom is shelved in $^3P_2$ (with no repumper), or decays through an unmodeled branch, or is removed at its first shelving event if \code{remove\_shelved} is set. The hazard-mode probability is $1-e^{-\mathcal H}$.
+\item \textbf{Retained fraction:} $N(\neg\text{escaped}\wedge\neg\text{lost})/N$.
+\item \textbf{Capture} (combined studies): launch in a 250--350\,$\mu$m shell at 10\,$\mu$K; capture means entry into a 40\,$\mu$m sphere about the nominal origin. \textbf{Retention} test: launch in a 30\,$\mu$m sphere, then cell containment as above.
+\item \textbf{Molasses capture:} capture is the first crossing of the sphere $|\vect r|=R_c$ ($R_c=40\,\mu$m) with $|\vect v|<v_{\max}$. The crossing time is the smallest $t\in[0,1]$ with $|\vect p+t\vect d|^2=R_c^2$, i.e.
+\begin{equation}
+t=\frac{|\vect p|^2-R^2}{-\vect p\cdot\vect d+\sqrt{(\vect p\cdot\vect d)^2-|\vect d|^2(|\vect p|^2-R^2)}},
+\end{equation}
+with escape at $|\vect r|\ge0.015$\,m or outside an optional box.
+\item \textbf{Linear trapping criterion:} $\max\operatorname{Re}\lambda<0$ for the linearized dynamics of the mean-force section.
+\item \textbf{Tweezer loading:} no criterion is implemented in the code. \code{figures/transverse\_combined\_noise\_report.md} only compares the RMS equilibrium motion ($\sigma_x$, from the trap-displacement relation above) and the final cloud radius $r_{\rm rms}$ against a 1\,$\mu$m motion budget, qualitatively.
+\end{itemize}
+
+\end{document}

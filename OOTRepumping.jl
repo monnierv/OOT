@@ -1,7 +1,27 @@
 # Included inside OOT. Repumping uses a population jump model in the lab-z
 # hyperfine basis. Outside the cooling cycle atoms drift under gravity.
 const REPUMP_WAVELENGTH = 496.83e-9
-const REPUMP_LINEWIDTH = 8.47e7  # user-specified total Γ, not a partial A
+
+"""LS-coupling (6s6d)³D₂ → ³P_J emission weights for J = 1, 2, including ω³, and their angular frequencies."""
+function repump_ls_weights(atom=YB171)
+    separation = only(l.freq for l in atom.lines if l.from_manifold==3 && l.to_manifold==7) -
+                 only(l.freq for l in atom.lines if l.from_manifold==4 && l.to_manifold==7)
+    centers = (2π*C0/REPUMP_WAVELENGTH + separation,2π*C0/REPUMP_WAVELENGTH)
+    weights = ntuple(J->(2J+1)*abs2(Float64(
+        PolarizabilityExplorer.wigner6j(1,J,1,2,2,1)))*centers[J]^3,2)
+    return centers,weights
+end
+
+# Total (6s6d)³D₂ width. Start from the ³P₁ partial A recorded in Atom.jl
+# (3.13e7 s⁻¹, Tang et al. CI+MBPT) and divide by the LS ³P₁ fraction (≈0.79).
+# This gives ≈3.95e7 s⁻¹ (τ ≈ 25 ns), consistent with the reported
+# stepwise-excitation lifetime τ(6s6d ³D₂) = 24.2(12) ns. Decays outside the
+# ³P₁,₂ manifold (≈4 % by that lifetime) can be reserved with `other_branching`.
+# This replaces an earlier hard-coded 8.47e7 s⁻¹ (τ = 11.8 ns), which disagreed
+# with both Atom.jl and that measurement.
+const REPUMP_LINEWIDTH = let (_,w) = repump_ls_weights()
+    only(l.decay_rate for l in YB171.lines if l.from_manifold==3 && l.to_manifold==11)*sum(w)/w[1]
+end
 # Scale the measured 173Yb 6s6d ³D₂ A by the isotope ratio from ³P₁.
 # Porsev et al., Tables 3–4, https://arxiv.org/abs/physics/9810011
 const REPUMP_UPPER_HFS = -732.5e6 * (3957.833e6 / -1094.0e6)
@@ -102,12 +122,8 @@ end
 function RepumpModel(beam::RepumpBeam;transverse=false)
     atom = YB171
     p1,p2 = (only(m for m in atom.manifolds if m.id==i) for i in (3,4))
-    separation = only(l.freq for l in atom.lines if l.from_manifold==3 && l.to_manifold==7) -
-                 only(l.freq for l in atom.lines if l.from_manifold==4 && l.to_manifold==7)
-    centers = (2π*C0/REPUMP_WAVELENGTH + separation,2π*C0/REPUMP_WAVELENGTH)
     # Relative ³D₂→³P_J E1 strengths in LS coupling, with ω³ emission weights.
-    weights = ntuple(J->(2J+1)*abs2(Float64(
-        PolarizabilityExplorer.wigner6j(1,J,1,2,2,1)))*centers[J]^3,2)
+    centers,weights = repump_ls_weights(atom)
     partial = (beam.linewidth*(1-beam.other_branching)/sum(weights)) .* weights
     p1s,p2s,ds,gs = (repump_levels(:P1,(1,3)),repump_levels(:P2,(3,5)),
                      repump_levels(:D2,(3,5)),repump_levels(:ground,(1,)))

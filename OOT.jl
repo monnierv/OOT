@@ -198,7 +198,9 @@ displaced circular beams. `auxiliary_power` controls the angled family and
 displaced family. Set either family’s power to zero for a single-family control.
 Use `vertical_cooling_imbalance` to redistribute power within the cooling pair
 most closely aligned with gravity, keeping its total power fixed.
-This geometry uses the common (+, −, −) cooling helicities and models
+The cooling helicities are derived from the sign of the combined excited-state
+vector-Stark gradient along each cooling axis, which is restoring for red
+detuning. At every archived operating point this gives (+, −, −). The geometry models
 both auxiliary families in the Stark Hamiltonian and optional auxiliary scattering.
 
 Use `geometry=:transverse` for the three frequency-offset auxiliary pairs,
@@ -264,8 +266,9 @@ rate jumps. Stark matrices and their force gradients are held fixed within
 one mechanical step. Spontaneous recoil is isotropic. For comparison only,
 `pumping_basis=:fixed_x` selects the previous fixed-axis model.
 With pumping, `conservative_force=:occupied` applies the force of the
-current internal state. Stimulated emission is temporarily disabled in
-both pumping modes by default. Set `stimulated_emission=true` to restore it.
+current internal state. Stimulated emission is enabled by default for the
+`:transverse` and `:combined` geometries and disabled otherwise. Without it,
+the rate model does not saturate correctly. Set `stimulated_emission` explicitly to override.
 Enable `auxiliary_scattering_loss=true` with local optical pumping to
 sample metastable ³P₂ loss from the actual excited-state exposure.
 Set `metastable_repumping=true` to retain those atoms while a 496.83 nm
@@ -362,13 +365,11 @@ function initialize_oot(;
     end
 
     beams = if isnothing(lasers)
-        combined ? ntuple(6) do i
-            axis=(i+1)÷2
-            sign=isodd(i) ? 1 : -1
-            helicity=(1,-1,-1)[axis]*sign
-            LaserParams(resonance+detuning,beam_intensity,sign,
-                helicity==1 ? RIGHT_CIRCULAR : LEFT_CIRCULAR;axis,waist=beam_waist)
-        end : transverse ? transverse_lasers(trap_pairs,pair_responses,detuning,beam_intensity,beam_waist) :
+        combined ? gradient_helicity_lasers(
+                OpticalTrap(trap_pairs,excited_manifold,nothing,tensor_value,available_tensor,0.,0.,
+                            CombinedResponses(pair_responses,displaced)),
+                detuning,beam_intensity,beam_waist) :
+        transverse ? transverse_lasers(trap_pairs,pair_responses,detuning,beam_intensity,beam_waist) :
                      default_lasers(detuning, beam_intensity, beam_waist; optical_trap)
     else
         supplied = Tuple(lasers)
