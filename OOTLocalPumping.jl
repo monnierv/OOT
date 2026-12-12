@@ -230,11 +230,14 @@ function local_pumping_step(position,momentum,psi,config,rng; duration=config.ti
     remaining = duration
     spontaneous = stimulated = 0
     excited_dwell = hazard = 0.0
-    shelf_density = isnothing(config.repumper) ? nothing : zeros(ComplexF64,4,4)
+    shelf_density = isnothing(config.auxiliary_loss) ? nothing : zeros(ComplexF64,4,4)
     sources=isnothing(config.auxiliary_loss) ? () : auxiliary_sources(config.trap)
     scattering = isnothing(config.auxiliary_loss) ? nothing :
         auxiliary_scattering_operator(config.auxiliary_loss,sources,position)
     auxiliary_jump = isnothing(stats) ? nothing : sqrt(scattering)
+    # Hazard mode integrates the rate into the dark ³P₀ and ³P₂ manifolds.
+    dark_scattering = isnothing(config.auxiliary_loss) || !isnothing(stats) ? nothing :
+        auxiliary_scattering_operator(config.auxiliary_loss,sources,position;weight=dark_branching)
     dark = nothing
     while remaining > 0
         excited = length(psi)==4
@@ -248,7 +251,8 @@ function local_pumping_step(position,momentum,psi,config,rng; duration=config.ti
             if !isnothing(scattering)
                 rate = (real(dot(psi,scattering*psi)) + real(dot(before_jump,scattering*before_jump)))/2
                 if isnothing(stats)
-                    hazard += config.auxiliary_loss.branching * max(0.0,rate) * dt
+                    dark_rate = (real(dot(psi,dark_scattering*psi)) + real(dot(before_jump,dark_scattering*before_jump)))/2
+                    hazard += max(0.0,dark_rate) * dt
                 else
                     stats.expected += max(0.,rate)*dt
                 end
@@ -269,8 +273,9 @@ function local_pumping_step(position,momentum,psi,config,rng; duration=config.ti
             stats.aux_recoil_energy += (sum(abs2,event.incoming_recoil)+sum(abs2,event.outgoing_recoil))/(2config.mass)
             momentum = momentum .+ event.incoming_recoil .+ event.outgoing_recoil
             level = event.level
-            if level.manifold===:P2
+            if level.manifold in DARK_MANIFOLDS
                 stats.shelved += 1
+                level.manifold===:P2 ? (stats.shelved_p2 += 1) : (stats.shelved_p0 += 1)
             else
                 stats.returned += 1
                 if level.two_f==3

@@ -298,15 +298,20 @@ end
                             auxiliary_scattering_loss=true,atom_count=16,total_steps=400,
                             initial_spread=0,initial_temperature=10e-6)
     line_data = config.auxiliary_loss
-    @test length(line_data.bands) == 2
-    @test line_data.branching ≈ 0.122257052438
+    @test length(line_data.bands) == 4
+    d2 = filter(b->b.manifold==7,line_data.bands)
+    d1 = filter(b->b.manifold==6,line_data.bands)
+    @test length(d1) == length(d2) == 2
+    @test all(b->OOT.dark_branching(b) ≈ 0.122257052438 && iszero(b.branches[1]),d2)
+    @test all(b->b.branches[1] ≈ 1.9352211e6/(1.9352211e6+1.0681415e6+3.1415926535897932e4),d1)
+    @test all(b->sum(b.branches) ≈ 1,line_data.bands)
     operator = OOT.auxiliary_scattering_operator(line_data,config.trap.pairs,(0.,0.,0.))
     @test isposdef(operator)
     @test iszero(OOT.auxiliary_scattering_operator(line_data,(),(0.,0.,0.)))
     result = simulate(config;rng=Xoshiro(171))
     @test any(result.lost)
     @test any(>(0),result.excited_dwell)
-    @test all(result.states[result.lost] .== OOT.METASTABLE_P2)
+    @test all(in((OOT.METASTABLE_P2,OOT.METASTABLE_P0)),result.states[result.lost])
     @test !any(result.lost .& result.escaped)
     @test all(last(result.times[i]) == result.loss_times[i] for i in findall(result.lost))
     @test last(OOT.sampled_populations(result).cumulative_loss) == count(result.lost)
@@ -334,6 +339,22 @@ end
     @test sum(length,result.repumping_times) <= sum(length,result.shelving_times)
     @test !any(result.lost)
     @test last(OOT.sampled_populations(result).cumulative_repumping) == sum(length,result.repumping_times)
+    clock = OOT.RepumpModel(nothing,OOT.clock_repump_beam())
+    @test OOT.repumps(clock,:P0) && !OOT.repumps(clock,:P2) && OOT.repumps(model,:P2)
+    for (level,channels) in clock.channels
+        level.manifold === :D1 || continue
+        @test sum(c.rate for c in channels if c.kind === :spontaneous) ≈ OOT.CLOCK_REPUMP_LINEWIDTH
+    end
+    @test isapprox(OOT.CLOCK_REPUMP_WAVELENGTH,1388.8e-9;rtol=1e-3)
+    @test any(c->c.kind===:absorption,clock.channels[OOT.RepumpLevel(:P0,1,1)])
+    @test isempty(clock.channels[OOT.RepumpLevel(:P2,5,5)])
+    both = initialize_oot(;geometry=:transverse,auxiliary_photon_scattering=true,
+                           metastable_repumping=true,clock_repumping=true)
+    @test OOT.repumps(both.repumper,:P0) && OOT.repumps(both.repumper,:P2)
+    stuck = OOT.repump_step(origin,origin,OOT.RepumpLevel(:P0,1,1),
+        initialize_oot(optical_trap=true,optical_pumping=true,auxiliary_scattering_loss=true,
+                       metastable_repumping=true),Xoshiro(3))
+    @test stuck[3] == OOT.RepumpLevel(:P0,1,1) && stuck[4] == 0.
     no_light = initialize_oot(optical_trap=true,optical_pumping=true,auxiliary_scattering_loss=true,
                               metastable_repumping=true,repump_beam=RepumpBeam(power=0.))
     level = OOT.RepumpLevel(:P2,5,3)

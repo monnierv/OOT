@@ -1,10 +1,17 @@
 # Shared physical parameters and Hamiltonians for the transverse geometry.
-const TRANSVERSE_WAVELENGTH = 1479.734e-9
-const TRANSVERSE_POWER = 51.5e-3
+# Provisional default: 6.6 GHz blue of the (6s5d)³D₁ F′=1/2 line, with the power that
+# reproduces the 1479.734 nm / 51.5 mW central vector-Stark gradient (|αv|/λ scaling).
+const TRANSVERSE_WAVELENGTH = 1539.1e-9
+const TRANSVERSE_POWER = 18.7e-3
+# The combined geometry keeps its 1479.734 nm calibration (its detuning was tuned there).
+const COMBINED_WAVELENGTH = 1479.734e-9
+const COMBINED_REFERENCE_POWER = 51.5e-3
 const TRANSVERSE_WAIST = 200e-6
 const TRANSVERSE_HALF_ANGLE = 0.01
-# Bare detuning for approximately -200 kHz at the dressed trap center.
-const TRANSVERSE_DETUNING = -882e3
+# Bare cooling detuning. At 1539.1 nm / 18.7 mW the central differential scalar shift is
+# about −650 kHz; +325 kHz was best in a 20-atom, 50 ms scan over +250…+550 kHz; set to +333 kHz.
+# (Previous 1479.734 nm / 51.5 mW default: −882 kHz, ≈ −200 kHz at the dressed centre.)
+const TRANSVERSE_DETUNING = 333e3
 const GROUND_POLARIZABILITY_MODEL = PolarizabilityExplorer.polarizability_model(1,1)
 
 function transverse_setup(wavelength,half_angle,power; waist=TRANSVERSE_WAIST)

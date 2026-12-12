@@ -1,0 +1,28 @@
+[broad_1000_1100]
+  alpha_v = 0: 1032.4519, 1036.1244
+  alpha_T = 0: 1032.4420, 1034.8354
+  alpha_s(3P1) = 0 (tune-out): 1019.2358, 1032.4544, 1087.0731
+  alpha_s(3P1) = alpha_s(1S0) (scalar magic): 1032.4544, 1035.9497
+  alpha_s(1S0) = 0: 
+  resonances: 1032.4530, 1032.4670
+[broad_650_710]
+  alpha_v = 0: 680.1559
+  alpha_T = 0: 680.1665
+  alpha_s(3P1) = 0 (tune-out): 680.1586
+  alpha_s(3P1) = alpha_s(1S0) (scalar magic): 680.1586
+  alpha_s(1S0) = 0: 
+  resonances: 680.1454, 680.1612
+[fine_1030_1037]
+  alpha_v = 0: 1032.4519, 1036.1244
+  alpha_T = 0: 1032.4420, 1034.8354
+  alpha_s(3P1) = 0 (tune-out): 1032.4544
+  alpha_s(3P1) = alpha_s(1S0) (scalar magic): 1032.4544, 1035.9497
+  alpha_s(1S0) = 0: 
+  resonances: 1032.4530, 1032.4670
+[fine_679_681]
+  alpha_v = 0: 680.1559
+  alpha_T = 0: 680.1665
+  alpha_s(3P1) = 0 (tune-out): 680.1586
+  alpha_s(3P1) = alpha_s(1S0) (scalar magic): 680.1586
+  alpha_s(1S0) = 0: 
+  resonances: 680.1454, 680.1612

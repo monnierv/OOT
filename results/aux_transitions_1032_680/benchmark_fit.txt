@@ -1,0 +1,8 @@
+me_P1_D2s = 0.4235431040115616
+me_P1_D2s_err = 0.028363145240420617
+static_P1_fit = 268.01871679175923
+static_P1_fit_err = 23.34288193923388
+nominal_prediction_pi = 1037.9800
+nominal_prediction_sigma = 1038.8645
+prior_mc_pi = 1038.063 ± 2.270
+prior_mc_sigma = 1039.087 ± 2.788

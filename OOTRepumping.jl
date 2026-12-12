@@ -26,6 +26,16 @@ end
 # Porsev et al., Tables 3–4, https://arxiv.org/abs/physics/9810011
 const REPUMP_UPPER_HFS = -732.5e6 * (3957.833e6 / -1094.0e6)
 
+# ³P₀ repumper on ³P₀ → (6s5d)³D₁ at 1388.8 nm. ³D₁ decays to ³P₀, ³P₁ and
+# ³P₂ with the partial A coefficients recorded in Atom.jl.
+const CLOCK_REPUMP_LINEWIDTH = sum(l.decay_rate for l in YB171.lines if l.to_manifold==6)
+const CLOCK_REPUMP_UPPER_HFS = only(m.A_hfs for m in YB171.manifolds if m.id==6)
+const CLOCK_REPUMP_WAVELENGTH = C0/(only(l.freq for l in YB171.lines if l.from_manifold==2 && l.to_manifold==6)/2π)
+
+"""Default 1388.8 nm ³P₀ repumper. Detuning is from the F=1/2 → F′=3/2 component."""
+clock_repump_beam(;kwargs...) = RepumpBeam(;linewidth=CLOCK_REPUMP_LINEWIDTH,
+                                            upper_hfs=CLOCK_REPUMP_UPPER_HFS,kwargs...)
+
 repump_up(gravity::Tuple) = iszero(norm(gravity)) ? (1.,0.,0.) : gravity ./ -norm(gravity)
 repump_up(gravity) = (gravity > 0 ? -1.0 : 1.0, 0.0, 0.0)
 
@@ -96,14 +106,27 @@ struct RepumpChannel
     rate::Float64
     omega::Float64
     kind::Symbol
+    drive::Int       # index into RepumpModel.drives for driven channels, else 0
 end
 
-struct RepumpModel
+struct RepumpDrive
     beam::RepumpBeam
+    omega::Float64
+    target::Symbol   # dark manifold addressed, :P2 or :P0
+end
+
+"""Optional ³P₂ (496.83 nm) and ³P₀ (1388.8 nm) repumpers. `beam`, `omega` and
+`partial_A` describe the ³P₂ repumper and are `nothing`/NaN when it is off."""
+struct RepumpModel
+    beam::Union{Nothing,RepumpBeam}
     omega::Float64
     partial_A::NTuple{2,Float64} # P₁, P₂
     channels::Dict{RepumpLevel,Vector{RepumpChannel}}
+    drives::Vector{RepumpDrive}
 end
+
+repumps(::Nothing,manifold) = false
+repumps(model::RepumpModel,manifold) = any(d->d.target===manifold,model.drives)
 
 repump_levels(manifold,Fs) =
     [RepumpLevel(manifold,F,m) for F in Fs for m in -F:2:F]
@@ -119,67 +142,98 @@ function dipole_branch(Jl,Ju,l,u)
     return (2Ju+1)*(2fl+1)*(2fu+1)*abs2(Float64(w))*abs2(Float64(c))
 end
 
-function RepumpModel(beam::RepumpBeam;transverse=false)
+RepumpModel(beam::RepumpBeam;transverse=false) = RepumpModel(beam,nothing;transverse)
+
+function RepumpModel(beam::Union{Nothing,RepumpBeam},clock_beam::Union{Nothing,RepumpBeam}=nothing;transverse=false)
+    isnothing(beam) && isnothing(clock_beam) && throw(ArgumentError("enable at least one repumper"))
     atom = YB171
-    p1,p2 = (only(m for m in atom.manifolds if m.id==i) for i in (3,4))
-    # Relative ³D₂→³P_J E1 strengths in LS coupling, with ω³ emission weights.
-    centers,weights = repump_ls_weights(atom)
-    partial = (beam.linewidth*(1-beam.other_branching)/sum(weights)) .* weights
-    p1s,p2s,ds,gs = (repump_levels(:P1,(1,3)),repump_levels(:P2,(3,5)),
-                     repump_levels(:D2,(3,5)),repump_levels(:ground,(1,)))
+    p0,p1,p2,d1 = (only(m for m in atom.manifolds if m.id==i) for i in (2,3,4,6))
+    p0s,p1s,p2s,gs = (repump_levels(:P0,(1,)),repump_levels(:P1,(1,3)),
+                      repump_levels(:P2,(3,5)),repump_levels(:ground,(1,)))
     hfs(A,two_j,state) = 2π * Atom.hyperfine_energy(A,0.,two_j,state.two_f,1)
     offsets(l,u,Ju,Au,lower) = hfs(Au,2Ju,u)-hfs(lower.A_hfs,lower.two_j,l)
-    reference = RepumpLevel(:P2,5,5)
-    omega = centers[2]+offsets(reference,RepumpLevel(:D2,5,5),2,beam.upper_hfs,p2)+2π*beam.detuning
-    omega > 0 || throw(ArgumentError("repumper frequency must be positive"))
-    channels = Dict(l=>RepumpChannel[] for l in vcat(p1s,p2s,ds))
-    envelope = transverse ? OOTPhysics.to_grating_frame(beam.polarization) : beam.polarization
-    polarization = map(u->abs2(dot(u,envelope)),LAB_SPHERICAL)
-    for (J,lower,levels) in ((1,p1,p1s),(2,p2,p2s)), u in ds, l in levels
-        strength = dipole_branch(J,2,l,u)
-        iszero(strength) && continue
-        frequency = centers[J]+offsets(l,u,2,beam.upper_hfs,lower)
-        push!(channels[u],RepumpChannel(l,partial[J]*strength,frequency,:spontaneous))
-        if J==2
-            q = (u.two_m-l.two_m)÷2
-            # Physical driven rate = W₀ times local intensity and detuning factors.
-            d2 = 3π*OOTPhysics.EPS0*OOTPhysics.HBAR*C0^3*partial[J]*strength/centers[J]^3
-            rate_per_intensity = 2d2*polarization[q+2]/(C0*OOTPhysics.EPS0*OOTPhysics.HBAR^2*beam.linewidth)
-            push!(channels[l],RepumpChannel(u,rate_per_intensity,frequency,:absorption))
-            push!(channels[u],RepumpChannel(l,rate_per_intensity,frequency,:stimulated))
+    channels = Dict(l=>RepumpChannel[] for l in vcat(p0s,p1s,p2s))
+    drives = RepumpDrive[]
+    polarization_weights(b) = map(u->abs2(dot(u,transverse ? OOTPhysics.to_grating_frame(b.polarization) : b.polarization)),LAB_SPHERICAL)
+    # Add one repump line: lower dark manifold → upper, with spontaneous decay
+    # of the upper level to every listed lower manifold.
+    function add_line!(b,target,Ju,upper_label,upper_Fs,decays,reference,omega_center)
+        us = repump_levels(upper_label,upper_Fs)
+        foreach(u->channels[u]=RepumpChannel[],us)
+        lower_target = only(d for d in decays if d.label===target)
+        omega = omega_center+offsets(reference...,Ju,b.upper_hfs,lower_target.manifold)+2π*b.detuning
+        omega > 0 || throw(ArgumentError("repumper frequency must be positive"))
+        push!(drives,RepumpDrive(b,omega,target))
+        drive = length(drives)
+        pol = polarization_weights(b)
+        for d in decays, u in us, l in d.levels
+            strength = dipole_branch(d.J,Ju,l,u)
+            iszero(strength) && continue
+            frequency = d.center+offsets(l,u,Ju,b.upper_hfs,d.manifold)
+            push!(channels[u],RepumpChannel(l,d.A*strength,frequency,:spontaneous,0))
+            if d.label===target
+                q = (u.two_m-l.two_m)÷2
+                # Physical driven rate = W₀ times local intensity and detuning factors.
+                d2 = 3π*OOTPhysics.EPS0*OOTPhysics.HBAR*C0^3*d.A*strength/d.center^3
+                rate_per_intensity = 2d2*pol[q+2]/(C0*OOTPhysics.EPS0*OOTPhysics.HBAR^2*b.linewidth)
+                push!(channels[l],RepumpChannel(u,rate_per_intensity,frequency,:absorption,drive))
+                push!(channels[u],RepumpChannel(l,rate_per_intensity,frequency,:stimulated,drive))
+            end
+        end
+        if b.other_branching>0
+            foreach(u->push!(channels[u],RepumpChannel(RepumpLevel(:lost,0,0),
+                b.linewidth*b.other_branching,0.,:loss,0)),us)
         end
     end
-    for u in ds
-        beam.other_branching>0 && push!(channels[u],RepumpChannel(
-            RepumpLevel(:lost,0,0),beam.linewidth*beam.other_branching,0.,:loss))
+    partial = (NaN,NaN)
+    omega = NaN
+    if !isnothing(beam)
+        # Relative ³D₂→³P_J E1 strengths in LS coupling, with ω³ emission weights.
+        centers,weights = repump_ls_weights(atom)
+        partial = (beam.linewidth*(1-beam.other_branching)/sum(weights)) .* weights
+        decays = ((label=:P1,J=1,levels=p1s,manifold=p1,A=partial[1],center=centers[1]),
+                  (label=:P2,J=2,levels=p2s,manifold=p2,A=partial[2],center=centers[2]))
+        add_line!(beam,:P2,2,:D2,(3,5),decays,(RepumpLevel(:P2,5,5),RepumpLevel(:D2,5,5)),centers[2])
+        omega = last(drives).omega
+    end
+    if !isnothing(clock_beam)
+        line(i) = only(l for l in atom.lines if l.from_manifold==i && l.to_manifold==6)
+        keep = 1-clock_beam.other_branching
+        scale = keep*clock_beam.linewidth/sum(line(i).decay_rate for i in (2,3,4))
+        decays = ((label=:P0,J=0,levels=p0s,manifold=p0,A=scale*line(2).decay_rate,center=line(2).freq),
+                  (label=:P1,J=1,levels=p1s,manifold=p1,A=scale*line(3).decay_rate,center=line(3).freq),
+                  (label=:P2,J=2,levels=p2s,manifold=p2,A=scale*line(4).decay_rate,center=line(4).freq))
+        add_line!(clock_beam,:P0,1,:D1,(1,3),decays,(RepumpLevel(:P0,1,1),RepumpLevel(:D1,3,3)),line(2).freq)
     end
     for u in p1s,l in gs
         strength = dipole_branch(0,1,l,u)
         iszero(strength) && continue
         frequency = cooling_line.freq+hfs(p1.A_hfs,p1.two_j,u)
-        push!(channels[u],RepumpChannel(l,OpticalPumping.GAMMA*strength,frequency,:spontaneous))
+        push!(channels[u],RepumpChannel(l,OpticalPumping.GAMMA*strength,frequency,:spontaneous,0))
     end
-    return RepumpModel(beam,omega,partial,channels)
+    return RepumpModel(beam,omega,partial,channels,drives)
 end
 
 function repump_rate(channel,model,position,velocity,stimulated)
     channel.kind === :stimulated && !stimulated && return 0.
     channel.kind in (:spontaneous,:loss) && return channel.rate
-    beam = model.beam
+    drive = model.drives[channel.drive]
+    beam = drive.beam
     axial = dot(position,beam.direction)
     radial = position .- axial.*beam.direction
-    rayleigh = π*beam.waist^2/(2π*C0/model.omega)
+    rayleigh = π*beam.waist^2/(2π*C0/drive.omega)
     waist = beam.waist * hypot(1,axial/rayleigh)
     intensity = 2beam.power/(π*waist^2)*OOTPhysics.cooling_envelope(sum(abs2,radial),waist)
-    delta = model.omega-channel.omega-model.omega/C0*dot(beam.direction,velocity)
+    delta = drive.omega-channel.omega-drive.omega/C0*dot(beam.direction,velocity)
     return channel.rate*intensity/(1+(2delta/beam.linewidth)^2)
 end
 
-# Absorption from the recorded lower 5d6s ³D₂ shelving route, followed by
-# spontaneous emission to the sampled ³P₂ sublevel.
+# Hazard mode: sample the dark ³P₀ or ³P₂ sublevel reached through the
+# (6s5d)³D_J intermediates, weighted by excitation rate and branching.
 function shelved_level(config,position,density,rng)
     model = config.auxiliary_loss
-    levels = repump_levels(:P2,(3,5))
+    dark = [(k,TRIPLET_P[k]) for k in (1,3)]
+    levels = [l for (_,(_,label,Fs)) in dark for l in repump_levels(label,Fs)]
     probabilities = zeros(length(levels))
     for pair in config.trap.pairs
         omega,polarization = auxiliary_light(pair,position)
@@ -187,10 +241,13 @@ function shelved_level(config,position,density,rng)
             amplitude = sum(p*D for (p,D) in zip(polarization,band.dipoles))
             excited = real.(diag(amplitude*density*amplitude'))
             two_f = size(amplitude,1)-1
-            coefficient = inv(model.linewidth^2+4*(omega-band.omega)^2)
+            coefficient = band.linewidth/(band.linewidth^2+4*(omega-band.omega)^2)
             for (i,l) in enumerate(levels), (k,population) in enumerate(excited)
-                u = RepumpLevel(:D2,two_f,two_f-2(k-1))
-                probabilities[i] += coefficient*max(0.,population)*dipole_branch(2,2,l,u)
+                index = l.manifold===:P0 ? 1 : 3
+                J = index==1 ? 0 : 2
+                u = RepumpLevel(:D,two_f,two_f-2(k-1))
+                probabilities[i] += coefficient*band.branches[index]*max(0.,population)*
+                                    dipole_branch(J,band.two_j÷2,l,u)
             end
         end
     end
@@ -220,8 +277,8 @@ end
 
 function auxiliary_dark_step(position,momentum,level,config,rng,stats;duration=config.time_step)
     dt = duration
-    if level.manifold===:P2
-        stats.p2_dwell += dt
+    if level.manifold in DARK_MANIFOLDS
+        level.manifold===:P2 ? (stats.p2_dwell += dt) : (stats.p0_dwell += dt)
         p,m = auxiliary_drift(position,momentum,dt,config)
         return p,m,level,0.
     end
@@ -242,15 +299,16 @@ function repump_step(position,momentum,level,config,rng;stats=nothing,duration=c
     remaining = duration
     model = config.repumper
     while remaining > 0
-        channels = model.channels[level]
+        channels = get(model.channels,level,RepumpChannel[])
         rates = map(c->repump_rate(c,model,position,momentum ./ config.mass,
                                   config.stimulated_emission),channels)
-        total = sum(rates)
+        total = sum(rates;init=0.)
         wait = iszero(total) ? Inf : randexp(rng)/total
         dt = min(remaining,wait)
         position,momentum = auxiliary_drift(position,momentum,dt,config)
-        if !isnothing(stats) && level.manifold===:P2
-            stats.p2_dwell += dt
+        if !isnothing(stats)
+            level.manifold===:P2 && (stats.p2_dwell += dt)
+            level.manifold===:P0 && (stats.p0_dwell += dt)
         end
         remaining -= dt
         wait > dt && break
@@ -259,7 +317,7 @@ function repump_step(position,momentum,level,config,rng;stats=nothing,duration=c
             recoil = OOTPhysics.HBAR*event.omega/C0
             momentum = momentum .- recoil .* repump_recoil_direction(config,rng)
             if !isnothing(stats)
-                if level.manifold===:D2
+                if level.manifold in (:D1,:D2)
                     stats.repump_spontaneous += 1
                     stats.repump_recoil_energy += recoil^2/(2config.mass)
                 else
@@ -267,8 +325,9 @@ function repump_step(position,momentum,level,config,rng;stats=nothing,duration=c
                 end
             end
         elseif event.kind !== :loss
-            recoil = (event.kind === :absorption ? 1 : -1)*OOTPhysics.HBAR*model.omega/C0
-            momentum = momentum .+ recoil .* model.beam.direction
+            drive = model.drives[event.drive]
+            recoil = (event.kind === :absorption ? 1 : -1)*OOTPhysics.HBAR*drive.omega/C0
+            momentum = momentum .+ recoil .* drive.beam.direction
             if !isnothing(stats)
                 stats.repump_absorption += event.kind===:absorption
                 stats.repump_stimulated += event.kind===:stimulated

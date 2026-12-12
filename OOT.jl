@@ -204,10 +204,11 @@ detuning. At every archived operating point this gives (+, −, −). The geomet
 both auxiliary families in the Stark Hamiltonian and optional auxiliary scattering.
 
 Use `geometry=:transverse` for the three frequency-offset auxiliary pairs,
-Cartesian cooling axes and the 1479.734 nm baseline. This selects local optical
+Cartesian cooling axes and the provisional 1539.1 nm default (6.6 GHz blue of ³D₁;
+the combined geometry keeps 1479.734 nm). This selects local optical
 pumping, stimulated emission, tensor shifts, and occupied-state conservative
-forces. The defaults are 51.5 mW total auxiliary power, a 200 µm waist radius,
-a 10 mrad half-angle, −882 kHz bare cooling detuning, 20 atoms at 10 µK, and 250 ms with a 10 µs timestep. In `simulate`,
+forces. The defaults are 18.7 mW total auxiliary power (the 1479.734 nm / 51.5 mW
+gradient), a 200 µm waist radius, a 10 mrad half-angle, +333 kHz bare cooling detuning, 20 atoms at 10 µK, and 250 ms with a 10 µs timestep. In `simulate`,
 transverse atoms without supplied positions load uniformly in a central sphere
 of radius 0.7 times the cell half-width. Select `geometry=:longitudinal` for
 the original mirrored geometry. Leaving `geometry` unspecified preserves the
@@ -270,9 +271,14 @@ current internal state. Stimulated emission is enabled by default for the
 `:transverse` and `:combined` geometries and disabled otherwise. Without it,
 the rate model does not saturate correctly. Set `stimulated_emission` explicitly to override.
 Enable `auxiliary_scattering_loss=true` with local optical pumping to
-sample metastable ³P₂ loss from the actual excited-state exposure.
-Set `metastable_repumping=true` to retain those atoms while a 496.83 nm
-`RepumpBeam` drives explicit hyperfine and magnetic-sublevel jumps.
+sample metastable loss from the actual excited-state exposure. Auxiliary
+light excites ³P₁ to (6s5d)³D₁ and ³D₂; decays reach ³P₀ and ³P₂ by the
+recorded branching ratios.
+Set `metastable_repumping=true` to retain ³P₂ atoms while a 496.83 nm
+`RepumpBeam` drives explicit hyperfine and magnetic-sublevel jumps, and
+`clock_repumping=true` to repump ³P₀ on the 1388.8 nm ³P₀ → ³D₁ line
+(`clock_repump_beam`, default `clock_repump_beam()` geometry). Either can be
+enabled alone; a dark manifold without a repumper is permanent loss.
 """
 function initialize_oot(;
     geometry::Union{Nothing,Symbol}=nothing,
@@ -294,7 +300,7 @@ function initialize_oot(;
     optical_trap::Bool=!isnothing(geometry),
     auxiliary_pairs=nothing,
     auxiliary_wavelength::Union{Nothing,Real}=nothing,
-    auxiliary_power::Real=geometry in (:transverse,:combined) ? TRANSVERSE_POWER : 12.877e-3,
+    auxiliary_power::Real=geometry===:transverse ? TRANSVERSE_POWER : geometry===:combined ? COMBINED_REFERENCE_POWER : 12.877e-3,
     auxiliary_waist::Union{Nothing,Real}=nothing,
     displaced_power::Real=geometry===:combined ? 412e-3 : 0.,
     displaced_waist::Real=500e-6,
@@ -311,6 +317,8 @@ function initialize_oot(;
     auxiliary_photon_scattering::Bool=false,
     metastable_repumping::Bool=false,
     repump_beam=nothing,
+    clock_repumping::Bool=false,
+    clock_repump_beam=nothing,
     ground_scalar_polarizability::Real=0.0,
     excited_scalar_polarizability::Real=0.0,
 )
@@ -339,12 +347,12 @@ function initialize_oot(;
         all(isnothing,(auxiliary_pairs,excited_manifold,tensor_polarizability)) &&
             iszero(ground_scalar_polarizability) && iszero(excited_scalar_polarizability) ||
             throw(ArgumentError("the transverse geometry derives its Stark responses per auxiliary pair"))
-        lambda = something(auxiliary_wavelength,TRANSVERSE_WAVELENGTH)
+        lambda = something(auxiliary_wavelength,combined ? COMBINED_WAVELENGTH : TRANSVERSE_WAVELENGTH)
         angle = something(auxiliary_half_angle,TRANSVERSE_HALF_ANGLE)
         0<angle<=π/2 || throw(ArgumentError("the transverse half-angle must be in (0, π/2]"))
         combined && !(isfinite(auxiliary_power) && auxiliary_power>=0) &&
             throw(ArgumentError("combined angled power must be nonnegative and finite"))
-        reference_power=combined && iszero(auxiliary_power) ? TRANSVERSE_POWER : auxiliary_power
+        reference_power=combined && iszero(auxiliary_power) ? COMBINED_REFERENCE_POWER : auxiliary_power
         trap_pairs,pair_responses = transverse_setup(lambda,angle,reference_power;
             waist=something(auxiliary_waist,combined ? 100e-6 : TRANSVERSE_WAIST))
         if combined
@@ -440,9 +448,15 @@ function initialize_oot(;
         throw(ArgumentError("auxiliary scattering loss requires the trap and local optical pumping"))
     end
     auxiliary_loss = (auxiliary_scattering_loss || auxiliary_photon_scattering) ? auxiliary_loss_model() : nothing
-    metastable_repumping && isnothing(auxiliary_loss) &&
+    (metastable_repumping || clock_repumping) && isnothing(auxiliary_loss) &&
         throw(ArgumentError("metastable repumping requires auxiliary scattering loss and local optical pumping"))
-    repumper = metastable_repumping ? RepumpModel(isnothing(repump_beam) ? default_repump_beam(gravity,transverse) : repump_beam;transverse) : nothing
+    repumper = if metastable_repumping || clock_repumping
+        RepumpModel(metastable_repumping ? something(repump_beam,default_repump_beam(gravity,transverse)) : nothing,
+                    clock_repumping ? something(clock_repump_beam,default_repump_beam(gravity,transverse;
+                        linewidth=CLOCK_REPUMP_LINEWIDTH,upper_hfs=CLOCK_REPUMP_UPPER_HFS)) : nothing;transverse)
+    else
+        nothing
+    end
     waist_limit = if auxiliary_waist_cutoff && !isnothing(trap)
         minimum(pair -> minimum(auxiliary_beam(pair).waists), trap.pairs; init=Inf)
     else
@@ -689,6 +703,8 @@ include("OOTAuxiliaryLoss.jl")
 include("OOTRepumping.jl")
 
 const METASTABLE_P2 = 7
+const METASTABLE_P0 = 11
+dark_state_code(level) = level.manifold===:P0 ? METASTABLE_P0 : METASTABLE_P2
 
 function pumping_stationary(config,position,velocity)
     config.pumping isa LocalPumping && return dressed_stationary(config,position,velocity)
@@ -845,7 +861,8 @@ If every atom exits early, the final count is the last simulated step.
 `trap_schedule` optionally supplies one `(trap, center)` sample per mechanical
 timestep, with optional `lasers` and an optional final sample for the run endpoint. Optical fields
 are held fixed within each step. Containment follows the moving center.
-Set `remove_shelved=true` to end trajectories at the first resolved ³P₂ shelving event.
+Set `remove_shelved=true` to end trajectories at the first resolved entry into a dark
+³P₀ or ³P₂ manifold that has no repumper.
 """
 function simulate(config=initialize_oot(); rng::AbstractRNG=Random.default_rng(),
                   initial_positions=nothing, yield_interval::Integer=0, parallel::Bool=false,
@@ -931,7 +948,11 @@ function simulate(config=initialize_oot(); rng::AbstractRNG=Random.default_rng()
                             repump_step(p,m,start_level,step_config,rng;stats,duration=remaining)
                         end
                         repump_states[j] = level
-                        if level.manifold === :lost
+                        if remove_shelved && level.manifold in DARK_MANIFOLDS && !repumps(config.repumper,level.manifold)
+                            lost[j] = true
+                            loss_times[j] = i*config.time_step-remaining
+                            states[j] = dark_state_code(level)
+                        elseif level.manifold === :lost
                             lost[j] = true
                             loss_times[j] = i*config.time_step-remaining
                             states[j] = 10
@@ -946,7 +967,8 @@ function simulate(config=initialize_oot(); rng::AbstractRNG=Random.default_rng()
                             states[j] = state
                             repump_states[j] = nothing
                         else
-                            states[j] = level.manifold === :P2 ? METASTABLE_P2 : level.manifold === :D2 ? 8 : 9
+                            states[j] = level.manifold in DARK_MANIFOLDS ? dark_state_code(level) :
+                                        level.manifold in (:D1,:D2) ? 8 : 9
                         end
                     end
                     if remaining > 0 && !lost[j] && isnothing(repump_states[j])
@@ -963,11 +985,11 @@ function simulate(config=initialize_oot(); rng::AbstractRNG=Random.default_rng()
                         if !isnothing(dark)
                             level,unspent = dark
                             repump_states[j] = level
-                            states[j] = level.manifold===:P2 ? METASTABLE_P2 : 9
-                            if level.manifold===:P2
+                            states[j] = level.manifold in DARK_MANIFOLDS ? dark_state_code(level) : 9
+                            if level.manifold in DARK_MANIFOLDS
                                 time = i*config.time_step-unspent
                                 push!(shelving_times[j],time)
-                                if remove_shelved
+                                if remove_shelved && !repumps(config.repumper,level.manifold)
                                     lost[j] = true
                                     loss_times[j] = time
                                 end
@@ -976,13 +998,14 @@ function simulate(config=initialize_oot(); rng::AbstractRNG=Random.default_rng()
                             continue
                         elseif hazard > 0 && rand(rng) < auxiliary_loss_probability(hazard)
                             push!(shelving_times[j], i*config.time_step)
-                            states[j] = METASTABLE_P2
                             spinors[j] = ComplexF64[]
-                            if isnothing(config.repumper)
+                            level = shelved_level(step_config,start_position,density,rng)
+                            states[j] = dark_state_code(level)
+                            if repumps(config.repumper,level.manifold)
+                                repump_states[j] = level
+                            else
                                 lost[j] = true
                                 loss_times[j] = i*config.time_step
-                            else
-                                repump_states[j] = shelved_level(step_config,start_position,density,rng)
                             end
                         else
                             states[j] = argmax(spin_populations(spinors[j]))

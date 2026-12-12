@@ -66,7 +66,8 @@ function wavelength_response(config,r;losses=false)
     end
     occupation = sum(weights)/(2*(1+sum(weights)))
     aux = losses ? real(tr(auxiliary_scattering_operator(AUXILIARY_LINE_MODEL,config.pairs,r)))/4 : NaN
-    return (;response,center,lines,tensor,occupation,aux,loss_rate=aux*occupation*AUXILIARY_LINE_MODEL.branching)
+    dark = losses ? real(tr(auxiliary_scattering_operator(AUXILIARY_LINE_MODEL,config.pairs,r;weight=dark_branching)))/4 : NaN
+    return (;response,center,lines,tensor,occupation,aux,loss_rate=dark*occupation)
 end
 
 # Bound the detuning over the entire box. The squared distance from a beam
