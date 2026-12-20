@@ -48,16 +48,17 @@ function transverse_lasers(pairs,responses,detuning,intensity,waist)
     end
 end
 
-function transverse_hamiltonians(pairs,responses,position,tensor_enabled)
+function transverse_hamiltonians(pairs,responses,position,tensor_enabled; optical_moments=nothing)
     H = (zeros(ComplexF64,2,2),zeros(ComplexF64,4,4))
     scalar = (0.,0.)
     vector = ((0.,0.,0.),(0.,0.,0.))
     Q = zeros(3,3)
-    for (pair,alpha) in zip(pairs,responses)
-        sample = OOTPhysics.pair_spin(pair,position...)
+    for (index,(pair,alpha)) in enumerate(zip(pairs,responses))
+        sample = isnothing(optical_moments) ? OOTPhysics.pair_spin(pair,position...) : optical_moments(index)
         scalar = ntuple(i->scalar[i]+alpha[i].scalar*sample.intensity,2)
         vector = ntuple(i->vector[i].+alpha[i].vector.*sample.spin,2)
-        tensor_enabled && (Q .+= alpha[2].tensor .* OOTPhysics.polarization_quadrupole((pair,),position))
+        tensor_enabled && (Q .+= alpha[2].tensor .* (isnothing(optical_moments) ?
+            OOTPhysics.polarization_quadrupole((pair,),position) : sample.Q))
     end
     scale = -1/(2C0*OOTPhysics.EPS0*OOTPhysics.HBAR)
     # The local spinors retain the original grating-frame magnetic basis.

@@ -171,13 +171,13 @@ function sample_quantum_jump(rng, evolution, jumps, psi, remaining)
     return hi,products[index]/norm(products[index]),index,at_jump/norm(at_jump)
 end
 
-function stark_derivatives(position,trap; dx=1e-7)
+function stark_derivatives(position,trap; dx=1e-7, hamiltonians=local_stark_hamiltonians)
     rotated = !isnothing(trap) && OOTPhysics.rotated_gratings(trap.pairs)
     axes = rotated ? map(OOTPhysics.to_cooling_frame,LAB_AXES) : LAB_AXES
     derivatives = ntuple(3) do axis
         offset = dx .* axes[axis]
-        plus = local_stark_hamiltonians(position .+ offset,trap)
-        minus = local_stark_hamiltonians(position .- offset,trap)
+        plus = hamiltonians(position .+ offset,trap)
+        minus = hamiltonians(position .- offset,trap)
         map((a,b)->(a-b)/(2dx),plus,minus)
     end
     rotated || return derivatives
